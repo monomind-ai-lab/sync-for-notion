@@ -108,7 +108,7 @@ export class PageSyncSettingTab extends PluginSettingTab {
     if (place) target.addButton((button) => button.setButtonText("Ask me each time").onClick(() => void this.savePlace(null)));
     target.addButton((button) => button.setButtonText(place ? "Change" : "Choose a place").setDisabled(!connected).onClick(() =>
       new PlacePicker(this.app, plugin.client, "Where should new pages go?", (next) => void this.savePlace(next)).open()));
-    containerEl.createEl("p", { cls: "setting-item-description", text: "This only affects new pages. Notes that already have a Notion page stay linked to it, wherever it is." });
+    containerEl.createEl("p", { cls: "setting-item-description", text: "This only affects new pages, and you can still pick another place for a note with Push elsewhere. Notes that already have a Notion page stay linked to it." });
 
     new Setting(containerEl).setName("Using the bar on a note").setHeading();
     const uses = containerEl.createEl("ul", { cls: "monomind-sync-for-notion-steps" });

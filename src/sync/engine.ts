@@ -334,17 +334,17 @@ function joinNotion(body: ParsedBody, texts: Map<Block, string>): string {
 }
 
 function sameBlocks(local: ParsedBody, remote: ParsedBody): boolean {
-  const diff = diffBlocks(local.blocks, visibleBlocks(remote));
+  const diff = diffBlocks(visibleBlocks(local), visibleBlocks(remote));
   return !diff.onlyLeft.length && !diff.onlyRight.length;
 }
 
 /** Images are compared by position elsewhere, since their address changes on upload. */
 function alteredBlocks(sent: ParsedBody, received: string): string[] {
-  return diffBlocks(sent.blocks, parseNotion(received).blocks).onlyLeft.filter((block) => !block.image).map((block) => block.raw);
+  return diffBlocks(visibleBlocks(sent), parseNotion(received).blocks).onlyLeft.filter((block) => !block.image).map((block) => block.raw);
 }
 
 function describeDifference<Note>(state: State<Note>): Difference {
-  const diff = diffBlocks(state.local.blocks, visibleBlocks(state.remote));
+  const diff = diffBlocks(visibleBlocks(state.local), visibleBlocks(state.remote));
   return {
     inNote: diff.onlyLeft.map((block) => block.raw),
     inNotion: diff.onlyRight.map((block) => block.image && isNotionFile(block.image.target) ? `Image ${block.image.caption}`.trim() : block.converted),

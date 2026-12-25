@@ -3,7 +3,7 @@
 // Splits Markdown into blocks without losing a byte: every gap and block can be joined back exactly.
 import { BLOCK_TAGS } from "./inline";
 
-export type BlockKind = "heading" | "para" | "list" | "quote" | "code" | "math" | "table" | "rule" | "image" | "tag";
+export type BlockKind = "heading" | "para" | "list" | "quote" | "code" | "math" | "table" | "rule" | "image" | "tag" | "comment";
 
 export interface RawBlock {
   kind: BlockKind;
@@ -31,7 +31,9 @@ const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const RULE = /^ {0,3}(?:-[ \t]*){3,}$|^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/;
 const HEADING = /^#{1,6}(?:\s|$)/;
 const IMAGE = /^\s*(?:!\[\[[^\]\n]+\.(?:png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)(?:[|#][^\]\n]*)?\]\]|!\[[^\]\n]*\]\((?:<[^>\n]+>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\))\s*$/i;
-const BLOCK_TAG = new RegExp(`^<(${[...BLOCK_TAGS].sort((a, b) => b.length - a.length).join("|")})(?=[\\s/>])`);
+/** Notes Obsidian hides: comments, and block ids on their own line. */
+const COMMENT = /^(?:%%|<!--)/;
+const BLOCK_TAG = new RegExp(`^<(${[...BLOCK_TAGS, "details", "iframe"].sort((a, b) => b.length - a.length).join("|")})(?=[\\s/>])`);
 
 const width = (indent: string): number => [...indent].reduce((total, char) => char === "\t" ? total + 4 - (total % 4) : total + 1, 0);
 
@@ -57,10 +59,10 @@ export function splitBlocks(text: string): SplitResult {
     (lines[at + 1].includes("|") || /^\s*\|/.test(lines[at]));
   const startsBlock = (at: number): boolean => {
     const line = lines[at];
-    return HEADING.test(line) || FENCE.test(line) || /^>/.test(line) || /^\s*\$\$/.test(line) || BLOCK_TAG.test(line) || IMAGE.test(line) || isTable(at);
+    return HEADING.test(line) || FENCE.test(line) || /^>/.test(line) || /^\s*\$\$/.test(line) || BLOCK_TAG.test(line) || IMAGE.test(line) || isTable(at) || COMMENT.test(line);
   };
-  const fenceEnd = (at: number): number => {
-    const mark = FENCE.exec(lines[at])![2];
+  const fenceEnd = (at: number, line = lines[at]): number => {
+    const mark = FENCE.exec(line)![2];
     const close = new RegExp(`^[ \\t]*\\${mark[0]}{${mark.length},}[ \\t]*$`);
     let end = at + 1;
     while (end < lines.length && !close.test(lines[end])) end += 1;
@@ -87,7 +89,8 @@ export function splitBlocks(text: string): SplitResult {
       const indent = width(item[1]);
       while (stack.length && indent <= stack[stack.length - 1].indent + 1) stack.pop();
       const content = indent + item[2].length + 1;
-      let end = index + 1;
+      // The item can start with a code block.
+      let end = FENCE.test(item[3] ?? "") ? fenceEnd(index, item[3]) : index + 1;
       while (end < lines.length) {
         const next = lines[end];
         if (!next.trim()) {
@@ -133,6 +136,15 @@ export function splitBlocks(text: string): SplitResult {
       take("math", end);
       continue;
     }
+    if (COMMENT.test(line)) {
+      const close = line.startsWith("%%") ? "%%" : "-->";
+      let end = index;
+      let from = 2;
+      while (end < lines.length && lines[end].indexOf(close, from) < 0) { end += 1; from = 0; }
+      // Text after the comment on the same line makes it part of a paragraph. An open comment hides the rest of the note.
+      if (end >= lines.length || lines[end].trimEnd().endsWith(close)) { take("comment", Math.min(end + 1, lines.length)); continue; }
+    }
+    if (/^\^[A-Za-z0-9-]+\s*$/.test(line)) { take("comment", index + 1); continue; }
     const tag = BLOCK_TAG.exec(line);
     if (tag) { take("tag", tagEnd(lines, index, tag[1])); continue; }
     if (HEADING.test(line)) { take("heading", index + 1); continue; }

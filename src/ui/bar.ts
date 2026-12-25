@@ -71,6 +71,7 @@ export class SyncBar {
     };
     if (!linked) {
       button("Push to Notion", plugin.settings.defaultPlace ? `Create a page in "${plugin.settings.defaultPlace.title || "Untitled"}"` : "Create a Notion page from this note. You choose where it goes.", () => void plugin.push(note));
+      if (plugin.settings.defaultPlace) button("Push elsewhere", "Search for a Notion page or database, or paste its link", () => void plugin.pushToChosenPlace(note));
       button("Link to page", "Connect this note to a page you already have in Notion", () => plugin.openLinkDialog(note));
       return;
     }

@@ -1,7 +1,7 @@
 // Monomind Sync for Notion. Copyright (C) 2026 Monomind. Additional terms under GPL section 7(b) are in NOTICE.
 // SPDX-License-Identifier: GPL-3.0-only
 // Applies one side's edits to the other, touching only the blocks that differ.
-import { defaultGap, type Block, type ParsedBody } from "./blocks";
+import { defaultGap, keepLanguage, type Block, type ParsedBody } from "./blocks";
 import type { BlockKind } from "./split";
 
 export interface BlockDiff { onlyLeft: Block[]; onlyRight: Block[]; }
@@ -47,8 +47,8 @@ export function diffBlocks(left: Block[], right: Block[]): BlockDiff {
   return { onlyLeft: left.filter((_block, index) => pairs[index] < 0), onlyRight: right.filter((_block, index) => !matched.has(index)) };
 }
 
-/** Empty Notion paragraphs have no Obsidian text, so they never count as a difference. */
-export const visibleBlocks = (body: ParsedBody): Block[] => body.blocks.filter((block) => block.converted !== "" || block.raw.trim() === "");
+/** Leaves out what only one side can show: empty Notion paragraphs, and comments in a note. */
+export const visibleBlocks = (body: ParsedBody): Block[] => body.blocks.filter((block) => block.kind !== "comment" && (block.converted !== "" || block.raw.trim() === ""));
 
 /** The note after taking Notion's version. Lines that did not change keep their exact Obsidian formatting. */
 export function mergeIntoNote(note: ParsedBody, notion: ParsedBody, imageText: (block: Block) => string): string {
@@ -59,13 +59,26 @@ export function mergeIntoNote(note: ParsedBody, notion: ParsedBody, imageText: (
   let output = "";
   let previousNote = -1;
   let previousKind: BlockKind | null = null;
+  // Comments never reach Notion, so they are put back after whatever they followed.
+  const comments = note.blocks.map((block, index) => ({ block, index })).filter(({ block }) => block.kind === "comment");
+  const addComments = (before: number): void => {
+    while (comments.length && comments[0].index < before) {
+      const { block, index } = comments.shift()!;
+      output += (index === previousNote + 1 ? block.gap : previousKind ? "\n\n" : "") + block.raw;
+      previousNote = index;
+      previousKind = block.kind;
+    }
+  };
+  const nextKept = (index: number): number => pairs.slice(index).find((at) => at >= 0) ?? note.blocks.length;
   remote.forEach((block, index) => {
     const at = pairs[index];
+    addComments(at >= 0 ? at : previousNote >= -1 && note.blocks[previousNote + 1]?.kind === "comment" ? Math.min(previousNote + 2, nextKept(index)) : 0);
     // A block edited in place sits between the same neighbours, so its spacing can stay as it was.
     const replaces = at < 0 && previousNote >= -1 && previousNote + 1 < note.blocks.length && note.blocks[previousNote + 1].kind === block.kind &&
       !pairs.includes(previousNote + 1) ? previousNote + 1 : -1;
     const source = at >= 0 ? at : replaces;
     const text = at >= 0 ? note.blocks[at].raw
+      : replaces >= 0 && block.kind === "code" ? keepLanguage(note.blocks[replaces].raw, block.converted)
       : block.image ? imageText(block)
       : block.kind === "list" ? block.converted.replace(/^\t+/gm, (tabs) => indentUnit.repeat(tabs.length)) : block.converted;
     const gap = source >= 0 && source === previousNote + 1 ? note.blocks[source].gap : previousKind ? defaultGap(previousKind, block.kind) : note.blocks[0]?.gap ?? "";
@@ -73,6 +86,7 @@ export function mergeIntoNote(note: ParsedBody, notion: ParsedBody, imageText: (
     previousNote = source >= 0 ? source : -2;
     previousKind = block.kind;
   });
+  addComments(note.blocks.length);
   return output + (note.tail || "\n");
 }
 
@@ -93,8 +107,17 @@ type Segment = { same: true; at: number } | { same: false; from: number; to: num
 
 /** Plans the smallest set of text edits that turns the Notion page into the note. */
 export function planNotionUpdate(notion: ParsedBody, note: ParsedBody, noteText: (block: Block) => string = (block) => block.converted): NotionPlan {
+  note = { ...note, blocks: note.blocks.filter((block) => block.kind !== "comment") };
   const removedImages: Block[] = [];
   const everyPair = alignBlocks(notion.blocks, note.blocks);
+  // List items that Notion holds in one block are kept together or replaced together.
+  notion.blocks.forEach((block, start) => {
+    if (block.group === undefined || notion.blocks[start - 1]?.group === block.group) return;
+    let end = start;
+    while (notion.blocks[end]?.group === block.group) end += 1;
+    const whole = everyPair.slice(start, end).every((at, index) => at >= 0 && at === everyPair[start] + index);
+    if (!whole) everyPair.fill(-1, start, end);
+  });
   // Work on the page as it will look once removed images are gone.
   const remote: Block[] = [];
   const pairs: number[] = [];

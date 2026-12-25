@@ -26,18 +26,36 @@ The plugin's settings walk you through these steps:
 3. Share what you want to sync. In Notion, open a page or database, choose **••• → Connections → Add connection**, and pick your connection. Everything inside a shared page is shared too.
 4. Open a note and choose **Push to Notion**. Search for the page or database it should go into, or paste its link.
 
-If your new pages always go to the same place, set it as the default in the settings.
+If your new pages always go to the same place, set it as the default in the settings. You can still choose **Push elsewhere** for a single note.
 
 A note pushed into a database becomes a page there. Its name fills the title, and the other properties are left for you to fill in.
 
 ## What syncs
 
-Headings, paragraphs, lists, tasks, quotes, callouts, tables, code, math, highlights, links and images that stand on their own line.
+Formatting is converted both ways, whether you push, pull or keep a note synced.
 
-- Wikilinks and note embeds appear in Notion as plain text, such as `[[Roadmap]]`, and stay links in Obsidian.
-- Content that only Notion has, such as columns or databases, is kept as tags in your note, and the plugin doesn't rewrite it.
+| Obsidian | Notion |
+| --- | --- |
+| Headings, lists, tasks, quotes, tables, links | The same |
+| Bold, italic, strikethrough, highlights, underline | The same |
+| Mermaid charts, code, math | Mermaid and code blocks, equations |
+| Callouts, also nested ones | Callouts with a matching icon and color |
+| `> [!toggle]- Title` or `<details>` | Toggles and toggle headings |
+| `> [!columns]` holding `> > [!column]` | Columns, shown side by side in Obsidian |
+| `![](YouTube link)`, `<iframe>` | Videos and embeds |
+| Images on their own line | Images |
+| Colored text | Text and background colors |
+
+Some things only exist on one side:
+
+- Wikilinks, note embeds, tags and footnotes appear in Notion as plain text, such as `[[Roadmap]]`, and keep working in Obsidian.
+- Comments (`%% like this %%`) on their own lines stay in your note and are not sent.
+- Code in a language Notion doesn't know, such as `dataview`, is sent as plain text. Your note keeps its language.
+- Bookmarks, child pages and databases become links in your note. Uploaded PDFs and other files stay in Notion and appear as tags.
+- If you edit a colored Notion table in Obsidian, its colors and column widths are lost. Tables you don't edit keep them.
+- Headings 5 and 6 become heading 4 in Notion.
 - The note's properties are not sent to Notion. The plugin adds two of its own: `notion_page` and `notion_keep_synced`.
-- Images inside a sentence, list or callout stay as text.
+- Pictures from your vault inside a sentence, list or callout stay as text.
 - Mobile is not supported yet.
 
 ## Network use and privacy
