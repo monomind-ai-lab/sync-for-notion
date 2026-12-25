@@ -34,7 +34,8 @@
   --icon-size: var(--icon-s);
 }
 
-.monomind-sync-for-notion-status.is-ask { color: var(--text-warning); }
+.monomind-sync-for-notion-status.is-ask,
+.monomind-sync-for-notion-status.is-gone { color: var(--text-warning); }
 .monomind-sync-for-notion-status.is-error { color: var(--text-error); }
 
 .monomind-sync-for-notion-toggle {

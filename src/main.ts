@@ -3,7 +3,7 @@
 import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import { NotionClient, type NotionPlace } from "./notion/client";
 import { AutoSync, JobQueue } from "./sync/auto";
-import { SyncEngine, SyncError, type RecordStore, type SyncMode, type SyncRecord, type SyncResult } from "./sync/engine";
+import { PageGoneError, SyncEngine, SyncError, type RecordStore, type SyncMode, type SyncRecord, type SyncResult } from "./sync/engine";
 import { plainId, titleToFileName, VaultNotes } from "./sync/vault";
 import { SyncBar, type NoteStatus } from "./ui/bar";
 import { CompareDialog, PageLinkDialog } from "./ui/dialogs";
@@ -28,6 +28,8 @@ const ASK_MESSAGE: Record<Ask["reason"], string> = {
   "first-link": "This note and the Notion page have different content. Choose which one to start from."
 };
 
+const CONNECT_FIRST = "Connect Notion first. The steps are in the settings for Monomind Sync for Notion.";
+
 export default class MonomindSyncPlugin extends Plugin {
   settings: PluginSettings = { ...DEFAULT_SETTINGS };
   notes!: VaultNotes;
@@ -51,7 +53,7 @@ export default class MonomindSyncPlugin extends Plugin {
     this.auto = new AutoSync<TFile>({
       notes: () => this.notes.keptSynced(),
       isKept: (note) => this.notes.isKeptSynced(note),
-      sync: (note) => this.run(note, "auto")
+      sync: async (note) => { await this.run(note, "auto"); }
     });
     this.bar = new SyncBar(this);
     this.addSettingTab(new PageSyncSettingTab(this.app, this));
@@ -62,6 +64,7 @@ export default class MonomindSyncPlugin extends Plugin {
       this.registerEvent(this.app.workspace.on("file-open", (note) => {
         this.refreshBars();
         if (note && this.notes.isKeptSynced(note)) void this.run(note, "auto");
+        else if (note) void this.lookFor(note);
       }));
       this.registerEvent(this.app.metadataCache.on("changed", () => this.refreshBars()));
       this.registerEvent(this.app.vault.on("modify", (file) => { if (file instanceof TFile) this.auto.edited(file); }));
@@ -74,12 +77,17 @@ export default class MonomindSyncPlugin extends Plugin {
         menu.addItem((item) => item.setSection("action").setTitle("Push to Notion").setIcon("cloud-upload").onClick(() => void this.push(file)));
         if (!linked && this.settings.defaultPlace) menu.addItem((item) => item.setSection("action").setTitle("Push to Notion and choose where").setIcon("folder-search").onClick(() => void this.pushToChosenPlace(file)));
         if (linked) menu.addItem((item) => item.setSection("action").setTitle("Pull from Notion").setIcon("cloud-download").onClick(() => void this.pull(file)));
+        else menu.addItem((item) => item.setSection("action").setTitle("Link to Notion page").setIcon("link").onClick(() => this.openLinkDialog(file)));
       }));
-      this.registerDomEvent(window, "focus", () => void this.auto.checkAll());
+      this.registerEvent(this.app.workspace.on("files-menu", (menu, files) => {
+        const notes = files.filter((file): file is TFile => file instanceof TFile && file.extension === "md");
+        if (notes.length) menu.addItem((item) => item.setSection("action").setTitle(`Push ${notes.length === 1 ? "1 note" : `${notes.length} notes`} to Notion`).setIcon("cloud-upload").onClick(() => void this.pushSelected(notes)));
+      }));
+      this.registerDomEvent(window, "focus", () => this.checkNow());
       this.registerInterval(window.setInterval(() => this.refreshBars(), 30_000));
       this.refreshBars();
       this.scheduleChecks();
-      void this.auto.checkAll();
+      this.checkNow();
     });
   }
 
@@ -105,7 +113,14 @@ export default class MonomindSyncPlugin extends Plugin {
 
   scheduleChecks(): void {
     if (this.checkTimer !== null) window.clearInterval(this.checkTimer);
-    this.checkTimer = window.setInterval(() => void this.auto.checkAll(), Math.max(30, this.settings.checkSeconds) * 1000);
+    this.checkTimer = window.setInterval(() => this.checkNow(), Math.max(30, this.settings.checkSeconds) * 1000);
+  }
+
+  /** Syncs the notes that are kept synced. For other linked notes on screen, only checks that the page still exists. */
+  private checkNow(): void {
+    void this.auto.checkAll();
+    const open = new Set(this.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view instanceof MarkdownView && leaf.view.containerEl.isShown() ? leaf.view.file : null));
+    for (const note of open) if (note && !this.notes.isKeptSynced(note)) void this.lookFor(note);
   }
 
   refreshBars(): void { this.bar.refresh(); }
@@ -134,16 +149,60 @@ export default class MonomindSyncPlugin extends Plugin {
   // ---------------------------------------------------------------- Actions
 
   async push(note: TFile): Promise<void> {
-    if (await this.notes.pageId(note)) return this.run(note, "push");
-    if (this.settings.defaultPlace) return this.run(note, "create", false, this.settings.defaultPlace);
-    return this.pushToChosenPlace(note);
+    if (await this.notes.pageId(note)) await this.run(note, "push");
+    else if (this.settings.defaultPlace) await this.run(note, "create", false, this.settings.defaultPlace);
+    else await this.pushToChosenPlace(note);
   }
 
   /** Asks where the note's new page should go, whatever the default is. */
   async pushToChosenPlace(note: TFile): Promise<void> {
-    if (!this.hasToken()) { new Notice("Connect Notion first. The steps are in the settings for Monomind Sync for Notion."); return; }
+    if (!this.hasToken()) { new Notice(CONNECT_FIRST); return; }
     if (await this.notes.pageId(note)) { new Notice("This note already has a Notion page. Unlink it first to create another."); return; }
     new PlacePicker(this.app, this.client, `Where should "${note.basename}" go in Notion?`, (place) => void this.run(note, "create", false, place)).open();
+  }
+
+  /** Pushes the notes selected in the file explorer. New pages all go to the same place. */
+  private async pushSelected(notes: TFile[]): Promise<void> {
+    if (!this.hasToken()) { new Notice(CONNECT_FIRST); return; }
+    const pushAll = async (place: NotionPlace | null): Promise<void> => {
+      const failed: string[] = [];
+      for (const note of notes) {
+        const linked = await this.notes.pageId(note) !== null;
+        if (!await this.run(note, linked ? "push" : "create", false, place, true)) failed.push(note.basename);
+      }
+      new Notice(failed.length
+        ? `Pushed ${notes.length - failed.length} of ${notes.length} notes to Notion. Open these to see what they need: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? ` and ${failed.length - 5} more` : ""}.`
+        : `Pushed ${notes.length === 1 ? "1 note" : `${notes.length} notes`} to Notion.`, failed.length ? 12_000 : undefined);
+    };
+    const isNew = (await Promise.all(notes.map((note) => this.notes.pageId(note)))).filter((id) => !id).length;
+    if (!isNew || this.settings.defaultPlace) return pushAll(this.settings.defaultPlace);
+    new PlacePicker(this.app, this.client, `Where should ${isNew === 1 ? "the new page" : `the ${isNew} new pages`} go in Notion?`, (place) => void pushAll(place)).open();
+  }
+
+  /** Gives a note whose page is gone a new page in a place the user picks. */
+  replacePage(note: TFile): void {
+    new PlacePicker(this.app, this.client, `Where should the new page for "${note.basename}" go?`, (place) => void this.run(note, "recreate", false, place)).open();
+  }
+
+  async checkPage(note: TFile): Promise<void> {
+    await this.lookFor(note, true);
+    if (this.notes.isKeptSynced(note) && this.statusOf(note).kind === "idle") await this.run(note, "auto");
+  }
+
+  /** Shows on the note whether its page is still there, without syncing anything. */
+  private async lookFor(note: TFile, asked = false): Promise<void> {
+    if (!this.notes.linkedPage(note) || !this.hasToken()) return;
+    await this.queue.add(async () => {
+      try {
+        await this.engine.checkPage(note);
+        if (this.statusOf(note).kind === "gone") this.setStatus(note, { kind: "idle" });
+        if (asked) new Notice("The Notion page is there.");
+      } catch (error) {
+        if (error instanceof PageGoneError) this.setStatus(note, { kind: "gone", text: error.message, inTrash: error.inTrash });
+        // Being offline is not worth reporting when the user didn't ask for anything.
+        if (asked) new Notice(explain(error));
+      }
+    });
   }
 
   hasToken(): boolean { return this.token() !== ""; }
@@ -152,10 +211,10 @@ export default class MonomindSyncPlugin extends Plugin {
     return this.settings.tokenSecret ? this.app.secretStorage.getSecret(this.settings.tokenSecret)?.trim() ?? "" : "";
   }
 
-  async pull(note: TFile): Promise<void> { return this.run(note, "pull"); }
+  async pull(note: TFile): Promise<void> { await this.run(note, "pull"); }
 
   /** Looks again before showing the comparison, since either side may have moved on. */
-  async review(note: TFile): Promise<void> { return this.run(note, "review"); }
+  async review(note: TFile): Promise<void> { await this.run(note, "review"); }
 
   async setKeepSynced(note: TFile, keep: boolean): Promise<void> {
     await this.notes.setKeepSynced(note, keep);
@@ -248,33 +307,42 @@ export default class MonomindSyncPlugin extends Plugin {
     this.refreshBars();
   }
 
-  /** "review" syncs like "auto" but shows the comparison straight away when a choice is needed. */
-  private async run(note: TFile, action: SyncMode | "create" | "review", force = false, place: NotionPlace | null = null): Promise<void> {
+  /**
+   * "review" syncs like "auto" but shows the comparison straight away when a choice is needed.
+   * As part of a batch, results are left on the note for later. Returns whether the note is now in sync.
+   */
+  private async run(note: TFile, action: SyncMode | "create" | "recreate" | "review", force = false, place: NotionPlace | null = null, batch = false): Promise<boolean> {
     const automatic = action === "auto";
-    await this.queue.add(async () => {
-      if (automatic && !this.notes.isKeptSynced(note)) return;
+    return this.queue.add(async () => {
+      if (automatic && !this.notes.isKeptSynced(note)) return true;
       const before = this.statusOf(note);
+      const oldPage = action === "recreate" ? await this.notes.pageId(note) : null;
       if (!automatic) this.setStatus(note, { kind: "working", text: action === "pull" ? "Pulling from Notion" : action === "review" ? "Comparing with Notion" : "Pushing to Notion" });
       try {
         const result = action === "create" && place ? await this.engine.create(note, place)
-          : await this.engine.sync(note, action === "review" || action === "create" ? "auto" : action, force);
+          : action === "recreate" && place ? await this.engine.recreate(note, place)
+          : await this.engine.sync(note, action === "push" || action === "pull" ? action : "auto", force);
+        if (oldPage) { delete this.settings.records[plainId(oldPage)]; await this.saveSettings(); }
         if (result.kind !== "ask") {
           this.setStatus(note, { kind: "idle" });
           if (result.altered?.length) {
             const first = result.altered[0].split("\n")[0].slice(0, 80);
             new Notice(`${note.basename}: pushed, but Notion saved ${result.altered.length === 1 ? "one part" : `${result.altered.length} parts`} differently, starting at "${first}". Check the page before pulling.`, 12_000);
-          } else if (!automatic) new Notice({ unchanged: "Already in sync with Notion.", pushed: "Pushed to Notion.", pulled: "Pulled from Notion.", created: "Created the Notion page and linked it to this note." }[result.kind]);
-          return;
+          } else if (!automatic && !batch) new Notice({ unchanged: "Already in sync with Notion.", pushed: "Pushed to Notion.", pulled: "Pulled from Notion.", created: "Created the Notion page and linked it to this note." }[result.kind]);
+          return true;
         }
         const text = ASK_STATUS[result.reason];
         this.setStatus(note, { kind: "ask", text });
+        if (batch) return false;
         if (!automatic) this.compare(note, result);
         else if (before.kind !== "ask" || before.text !== text) new Notice(`${note.basename}: ${text.toLowerCase()}. Open the note to choose a version.`);
+        return false;
       } catch (error) {
         const text = explain(error);
-        this.setStatus(note, { kind: "error", text });
+        this.setStatus(note, error instanceof PageGoneError ? { kind: "gone", text, inTrash: error.inTrash } : { kind: "error", text });
         // Automatic checks repeat, so report each problem once.
-        if (!automatic || before.kind !== "error" || before.text !== text) new Notice(automatic ? `${note.basename}: ${text}` : text);
+        if (!batch && (!automatic || (before.kind !== "error" && before.kind !== "gone") || before.text !== text)) new Notice(automatic ? `${note.basename}: ${text}` : text);
+        return false;
       }
     });
   }

@@ -8,6 +8,8 @@ const MARKDOWN_VERSION = "v2";
 const MAX_ATTEMPTS = 4;
 /** Our own code for a page request that was given a database. */
 const IS_DATABASE = "is_database";
+/** Our own code for a page that is in Notion's trash, or inside something that is. */
+export const IN_TRASH = "in_trash";
 
 export class NotionError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -89,14 +91,14 @@ export class NotionClient {
   async placesAt(id: string): Promise<NotionPlace[]> {
     try {
       const page = await this.getPage(id);
-      if (page.inTrash) throw new NotionError(400, "in_trash", "That page is in Notion's trash.");
+      if (page.inTrash) throw new NotionError(400, IN_TRASH, "That page is in Notion's trash.");
       return [{ kind: "page", id: page.id, title: page.title }];
     } catch (error) {
       const maybeDatabase = error instanceof NotionError && (error.code === IS_DATABASE || error.status === 404);
       if (!maybeDatabase) throw error;
     }
     const database = await this.call("GET", `/databases/${id}`);
-    if (database.in_trash === true) throw new NotionError(400, "in_trash", "That database is in Notion's trash.");
+    if (database.in_trash === true) throw new NotionError(400, IN_TRASH, "That database is in Notion's trash.");
     const title = plainText(database.title);
     const sources = asList(database.data_sources);
     if (!sources.length) throw new NotionError(400, "no_data_source", "That link shows a database that lives somewhere else. Open the original database in Notion and use its link.");
@@ -215,6 +217,7 @@ function describeError(response: { status: number; json: unknown; text: string }
   if (response.status === 403) return new NotionError(403, code, "Your Notion connection isn't allowed to do this. In its Configuration tab, turn on reading, updating and inserting content.");
   if (response.status === 404) return new NotionError(404, code, "The plugin can't see this in Notion. Open it in Notion, choose ••• at the top right, then Connections, and add your connection. Then try again.");
   if (response.status === 429) return new NotionError(429, code, "Notion is limiting requests right now. Try again in a minute.");
+  if (response.status === 400 && /\b(?:is archived|in trash|in the trash)\b/i.test(message)) return new NotionError(400, IN_TRASH, "That page, or a page it is inside, is in Notion's trash.");
   if (/is a database, not a page/i.test(message)) return new NotionError(response.status, IS_DATABASE, "That link opens a whole database. In Notion, open the page you want inside it, then copy that page's link.");
   return new NotionError(response.status, code, message ? `Notion said: ${message}` : `Notion answered with error ${response.status}.`);
 }

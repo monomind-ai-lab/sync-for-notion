@@ -13,7 +13,11 @@ A small bar at the top of each note has the controls:
 - **Keep synced** watches this one note and its page, and carries later edits both ways while Obsidian is open.
 - **Link to page** connects a note to a page you already have. The command **Pull a Notion page into a new note** starts from the Notion side.
 
+You can also right-click any note in the file explorer to push, pull or link it. To push several notes at once, select them first and right-click the selection.
+
 Only the parts that changed are edited, so the rest of your note keeps its exact formatting. If both sides changed since the last sync, the plugin shows you the differences and asks which version to keep. It saves a copy of the version you replace in the `backups` folder inside the plugin's own folder, and keeps the latest 50.
+
+If you delete the page in Notion, your note stays as it is. The bar tells you that the page is in Notion's trash or can't be found, and lets you create a new page or unlink the note. Deleting a note in Obsidian doesn't delete its Notion page either.
 
 ## Setup
 
@@ -60,7 +64,7 @@ Some things only exist on one side:
 
 ## Network use and privacy
 
-The plugin talks to Notion's servers (`api.notion.com`, and the file addresses Notion gives out for images) to read and write the pages you link. It has no servers of its own, no telemetry and no ads. Your token is kept in Obsidian's secret storage, not in your vault.
+The plugin talks to Notion's servers (`api.notion.com`, and the file addresses Notion gives out for images) to read and write the pages you link, and to check that the page of a note you have open still exists. It has no servers of its own, no telemetry and no ads. Your token is kept in Obsidian's secret storage, not in your vault.
 
 Notion's own terms apply to what you store there. This project is not affiliated with Notion or Obsidian.
 

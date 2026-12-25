@@ -7,7 +7,9 @@ export type NoteStatus =
   | { kind: "idle" }
   | { kind: "working"; text: string }
   | { kind: "ask"; text: string }
-  | { kind: "error"; text: string };
+  | { kind: "error"; text: string }
+  /** The linked Notion page was deleted or can no longer be opened. */
+  | { kind: "gone"; text: string; inTrash: boolean };
 
 /** The strip of sync controls above a note. */
 export class SyncBar {
@@ -59,9 +61,9 @@ export class SyncBar {
     bar.toggleClass("is-linked", linked);
 
     const label = bar.createDiv({ cls: `monomind-sync-for-notion-status is-${status.kind}`, attr: { role: "status" } });
-    setIcon(label.createSpan({ cls: "monomind-sync-for-notion-icon" }), { idle: linked ? "cloud" : "cloud-off", working: "refresh-cw", ask: "git-compare", error: "alert-triangle" }[status.kind]);
-    label.createSpan({ text, cls: "monomind-sync-for-notion-text" });
-    setTooltip(label, text);
+    setIcon(label.createSpan({ cls: "monomind-sync-for-notion-icon" }), { idle: linked ? "cloud" : "cloud-off", working: "refresh-cw", ask: "git-compare", error: "alert-triangle", gone: "file-x" }[status.kind]);
+    label.createSpan({ text: status.kind === "gone" ? status.inTrash ? "Notion page is in the trash. Your note is safe." : "Notion page not found. Your note is safe." : text, cls: "monomind-sync-for-notion-text" });
+    setTooltip(label, status.kind === "gone" ? `${text} Restore the page in Notion, create a new one, or unlink this note.` : text);
 
     const button = (name: string, tip: string, action: () => void, primary = false): void => {
       const element = bar.createEl("button", { text: name, cls: primary ? "mod-cta" : "" });
@@ -73,6 +75,13 @@ export class SyncBar {
       button("Push to Notion", plugin.settings.defaultPlace ? `Create a page in "${plugin.settings.defaultPlace.title || "Untitled"}"` : "Create a Notion page from this note. You choose where it goes.", () => void plugin.push(note));
       if (plugin.settings.defaultPlace) button("Push elsewhere", "Search for a Notion page or database, or paste its link", () => void plugin.pushToChosenPlace(note));
       button("Link to page", "Connect this note to a page you already have in Notion", () => plugin.openLinkDialog(note));
+      return;
+    }
+    if (status.kind === "gone") {
+      if (status.inTrash) button("Open in Notion", "Restore the page from Notion's trash", () => plugin.openInNotion(note));
+      button("Check again", "Look for the page in Notion again", () => void plugin.checkPage(note));
+      button("Create new page", "Put this note in a new Notion page. You choose where it goes.", () => plugin.replacePage(note));
+      button("Unlink", "Keep the note and stop connecting it to Notion", () => void plugin.unlink(note));
       return;
     }
     if (status.kind === "ask") button("Review", "See both versions and choose", () => void plugin.review(note), true);
