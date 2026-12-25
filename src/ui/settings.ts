@@ -3,7 +3,7 @@
 import { PluginSettingTab, Setting, type App } from "obsidian";
 import type { NotionPlace } from "../notion/client";
 import type MonomindSyncPlugin from "../main";
-import type { SyncRecord } from "../sync/engine";
+import type { AskPolicy, SyncRecord } from "../sync/engine";
 import { explain } from "./errors";
 import { PlacePicker } from "./places";
 
@@ -13,11 +13,13 @@ export interface PluginSettings {
   /** Where new pages go. When empty, the user is asked each time. */
   defaultPlace: NotionPlace | null;
   checkSeconds: number;
+  /** Which changes from Notion a kept-synced note waits with until the user has seen them. */
+  askBefore: AskPolicy;
   showBar: "all" | "linked";
   records: Record<string, SyncRecord>;
 }
 
-export const DEFAULT_SETTINGS: PluginSettings = { tokenSecret: "", defaultPlace: null, checkSeconds: 60, showBar: "all", records: {} };
+export const DEFAULT_SETTINGS: PluginSettings = { tokenSecret: "", defaultPlace: null, checkSeconds: 60, askBefore: "removed", showBar: "all", records: {} };
 
 const CONNECTIONS_PAGE = "https://app.notion.com/developers/connections";
 const NOTION_GUIDE = "https://developers.notion.com/guides/get-started/internal-connections";
@@ -115,8 +117,8 @@ export class PageSyncSettingTab extends PluginSettingTab {
     for (const line of [
       "**Push to Notion** creates a Notion page from the note and links the two.",
       "**Link to page** connects the note to a page you already have.",
-      "**Push** sends the note's changes to Notion. **Pull** brings Notion's changes into the note.",
-      "**Keep synced** does both for that note automatically. If both sides changed, you choose which version to keep."
+      "**Push** sends the note's changes to Notion. **Pull** shows what changed in Notion, then brings it into the note.",
+      "**Keep synced** does both for that note automatically. It asks you first if text was removed or replaced in Notion, or if both sides changed."
     ]) this.rich(uses.createEl("li"), line);
 
     new Setting(containerEl).setName("Preferences").setHeading();
@@ -127,6 +129,13 @@ export class PageSyncSettingTab extends PluginSettingTab {
         .addOptions({ "30": "Every 30 seconds", "60": "Every minute", "300": "Every 5 minutes", "900": "Every 15 minutes" })
         .setValue(String(plugin.settings.checkSeconds))
         .onChange((value) => { plugin.settings.checkSeconds = Number(value); void plugin.saveSettings(); plugin.scheduleChecks(); }));
+    new Setting(containerEl)
+      .setName("Show me Notion's changes first")
+      .setDesc("For notes with Keep synced turned on. The bar shows how many lines were added and removed, and the note stays as it is until you accept. Changes that come in without asking can still be seen from the bar.")
+      .addDropdown((dropdown) => dropdown
+        .addOptions({ removed: "When text was removed or replaced", always: "For every change", never: "Never, sync right away" })
+        .setValue(plugin.settings.askBefore)
+        .onChange((value) => { plugin.settings.askBefore = value as AskPolicy; void plugin.saveSettings(); }));
     new Setting(containerEl)
       .setName("Show the bar on")
       .setDesc("If you hide it on notes that aren't in Notion yet, you can still push them from the command palette or the file menu.")

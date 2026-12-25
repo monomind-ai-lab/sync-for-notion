@@ -53,9 +53,10 @@ function setup() {
     async backup(title, side, text) { backups.push({ title, side, text }); }
   };
   const records = new Map();
-  const engine = new SyncEngine(store, notion, { get: (id) => records.get(id) ?? null, save: async (r) => { records.set(r.pageId, structuredClone(r)); } }, () => clock);
+  const policy = { askBefore: "never" };
+  const engine = new SyncEngine(store, notion, { get: (id) => records.get(id) ?? null, save: async (r) => { records.set(r.pageId, structuredClone(r)); } }, () => policy.askBefore, () => clock);
   const editNotion = (id, change) => { Object.assign(pages.get(id), change); touch(pages.get(id)); };
-  return { engine, notion, pages, records, log, store, backups, vaultImages, editNotion, later: (ms) => { clock += ms; } };
+  return { policy, engine, notion, pages, records, log, store, backups, vaultImages, editNotion, later: (ms) => { clock += ms; } };
 }
 
 async function linked(body = "one\n\ntwo **bold**\n\nthree\n") {
@@ -94,7 +95,7 @@ test("edits on both sides are never overwritten without a choice", async () => {
   for (const mode of ["auto", "push", "pull"]) {
     const result = await w.engine.sync(w.note, mode);
     assert.equal(result.kind, "ask"); assert.equal(result.reason, "both-changed");
-    assert.deepEqual(result.difference.inNote, ["mine"]); assert.deepEqual(result.difference.inNotion, ["theirs"]);
+    assert.deepEqual(result.difference.lines.map((l) => [l.kind, l.parts[0].text]), [["removed", "mine"], ["added", "theirs"]]);
   }
   assert.equal((await w.engine.sync(w.note, "auto", true)).kind, "ask");
   assert.equal(w.note.body, "mine\n"); assert.equal(w.page().text, "theirs");
@@ -183,13 +184,13 @@ test("a deleted page never changes the note, and the note can get a new page", a
   for (const [remove, inTrash] of [[(w) => { w.page().inTrash = true; }, true], [(w) => { w.pages.delete(w.note.page); }, false]]) {
     const w = await linked();
     const before = structuredClone(w.note);
-    await w.engine.checkPage(w.note);
+    await w.engine.look(w.note);
     await assert.rejects(w.engine.recreate(w.note, { kind: "page", id: "p", title: "" }), /available again/);
     remove(w);
     for (const [mode, force] of [["auto", false], ["push", false], ["pull", false], ["push", true], ["pull", true]]) {
       await assert.rejects(w.engine.sync(w.note, mode, force), (error) => error.inTrash === inTrash);
     }
-    await assert.rejects(w.engine.checkPage(w.note), (error) => error.inTrash === inTrash);
+    await assert.rejects(w.engine.look(w.note), (error) => error.inTrash === inTrash);
     assert.deepEqual(w.note, before);
     w.pages.set("filler", { text: "" });
     assert.equal((await w.engine.recreate(w.note, { kind: "page", id: "p", title: "" })).kind, "created");
@@ -197,6 +198,64 @@ test("a deleted page never changes the note, and the note can get a new page", a
     assert.equal(w.note.body, before.body);
     assert.equal((await w.engine.sync(w.note, "auto")).kind, "unchanged");
   }
+});
+
+test("a pull shows Notion's changes first, and applies only the version that was shown", async () => {
+  const w = await linked();
+  const before = w.note.body;
+  w.editNotion(w.note.page, { text: "one\n\ntwo <b>bold</b>\n\nfour" });
+  const ask = await w.engine.sync(w.note, "pull");
+  assert.equal(ask.reason, "incoming");
+  assert.deepEqual([ask.difference.added, ask.difference.removed, ask.difference.losesText], [1, 1, true]);
+  assert.equal(w.note.body, before);
+  w.editNotion(w.note.page, { text: "one" });
+  const again = await w.engine.sync(w.note, "pull", true, ask.difference.notionHash);
+  assert.equal(again.reason, "incoming"); assert.equal(again.difference.removed, 2);
+  assert.equal(w.note.body, before);
+  assert.equal((await w.engine.sync(w.note, "pull", true, again.difference.notionHash)).kind, "pulled");
+  assert.equal(w.note.body.trim(), "one");
+  assert.deepEqual(w.backups, [{ title: "Note", side: "Obsidian", text: before }]);
+});
+
+test("a kept-synced note takes additions and waits with removals", async () => {
+  const w = await linked("one two\n\nthree\n");
+  w.policy.askBefore = "removed";
+  w.editNotion(w.note.page, { text: "one big two\n\nthree\n\nfour" });
+  const added = await w.engine.sync(w.note, "auto");
+  assert.equal(added.kind, "pulled"); assert.equal(added.difference.losesText, false);
+  assert.equal(w.note.body, "one big two\n\nthree\n\nfour\n");
+  w.later(5 * MINUTE);
+  w.editNotion(w.note.page, { text: "one two\n\nthree\n\nfour" });
+  assert.equal((await w.engine.sync(w.note, "auto")).reason, "incoming");
+  assert.match(w.note.body, /big/);
+  assert.equal((await w.engine.sync(w.note, "push", true)).kind, "pushed");
+  assert.match(w.page().text, /big/);
+  w.later(5 * MINUTE);
+  w.editNotion(w.note.page, { title: "Other" });
+  const renamed = await w.engine.sync(w.note, "auto");
+  assert.deepEqual(renamed.difference.titles, { note: "Note", notion: "Other" });
+  await w.engine.sync(w.note, "push", true);
+  w.policy.askBefore = "always";
+  w.later(5 * MINUTE);
+  w.editNotion(w.note.page, { text: `${w.page().text}\n\nfive` });
+  assert.equal((await w.engine.sync(w.note, "auto")).reason, "incoming");
+});
+
+test("looking reports Notion's changes and leaves both sides alone", async () => {
+  const w = await linked();
+  const before = structuredClone(w.note);
+  assert.equal(await w.engine.look(w.note), null);
+  w.note.body += "\nlocal\n";
+  assert.equal(await w.engine.look(w.note), null);
+  assert.equal((await w.engine.sync(w.note, "auto")).kind, "pushed");
+  w.note.body = before.body; await w.engine.sync(w.note, "auto");
+  w.later(5 * MINUTE); w.log.length = 0;
+  w.editNotion(w.note.page, { text: "one\n\ntwo <b>bold</b>" });
+  assert.equal((await w.engine.look(w.note)).reason, "incoming");
+  w.note.body += "\nlocal\n";
+  assert.equal((await w.engine.look(w.note)).reason, "both-changed");
+  assert.equal(w.note.body, `${before.body}\nlocal\n`);
+  assert.deepEqual(w.log, []);
 });
 
 test("titles follow renames, and unusual Notion titles survive a push", async () => {

@@ -47,28 +47,66 @@
 
 .monomind-sync-for-notion-toggle input { margin: 0; }
 
-.monomind-sync-for-notion-columns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14em, 1fr));
-  gap: var(--size-4-3);
-  max-height: 50vh;
-  overflow-y: auto;
-}
-
-.monomind-sync-for-notion-column-title {
-  margin-bottom: var(--size-4-1);
+.monomind-sync-for-notion-counts {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--size-2-2);
+  margin-inline-start: var(--size-2-3);
+  font-variant-numeric: tabular-nums;
   font-weight: var(--font-semibold);
 }
 
-.monomind-sync-for-notion-part {
+.monomind-sync-for-notion-counts .is-added,
+.monomind-sync-for-notion-legend .is-added { color: var(--text-success); }
+.monomind-sync-for-notion-counts .is-removed,
+.monomind-sync-for-notion-legend .is-removed { color: var(--text-error); }
+
+.monomind-sync-for-notion-legend {
+  display: flex;
+  gap: var(--size-4-4);
   margin-bottom: var(--size-4-1);
-  padding: var(--size-4-1) var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+}
+
+.monomind-sync-for-notion-when {
+  margin-block: var(--size-4-3) var(--size-4-1);
+  font-weight: var(--font-semibold);
+}
+
+.monomind-sync-for-notion-diff {
+  max-height: 50vh;
+  overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
-  background: var(--background-secondary);
-  font-size: var(--font-ui-small);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  line-height: var(--line-height-normal);
+}
+
+.monomind-sync-for-notion-line {
+  display: flex;
+  padding: var(--size-2-1) var(--size-4-2);
+}
+
+.monomind-sync-for-notion-sign {
+  flex: 0 0 1.5em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.monomind-sync-for-notion-words {
+  min-width: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.monomind-sync-for-notion-line mark { color: inherit; border-radius: 2px; }
+.monomind-sync-for-notion-line.is-same,
+.monomind-sync-for-notion-line.is-gap { color: var(--text-muted); }
+.monomind-sync-for-notion-line.is-added { background: rgba(var(--color-green-rgb), 0.12); }
+.monomind-sync-for-notion-line.is-added mark { background: rgba(var(--color-green-rgb), 0.35); }
+.monomind-sync-for-notion-line.is-removed { background: rgba(var(--color-red-rgb), 0.12); }
+.monomind-sync-for-notion-line.is-removed mark { background: rgba(var(--color-red-rgb), 0.35); }
 
 .monomind-sync-for-notion-problem { color: var(--text-error); }
 .monomind-sync-for-notion-good { color: var(--text-success); }
