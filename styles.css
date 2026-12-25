@@ -1,0 +1,170 @@
+.monomind-sync-for-notion-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-2-2) var(--size-4-4);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.monomind-sync-for-notion-bar button:not(.clickable-icon) {
+  height: auto;
+  padding: var(--size-2-1) var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+}
+
+.monomind-sync-for-notion-status {
+  display: flex;
+  flex: 1 1 10em;
+  align-items: center;
+  gap: var(--size-2-3);
+  min-width: 0;
+}
+
+.monomind-sync-for-notion-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.monomind-sync-for-notion-icon {
+  display: flex;
+  --icon-size: var(--icon-s);
+}
+
+.monomind-sync-for-notion-status.is-ask { color: var(--text-warning); }
+.monomind-sync-for-notion-status.is-error { color: var(--text-error); }
+
+.monomind-sync-for-notion-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  cursor: pointer;
+}
+
+.monomind-sync-for-notion-toggle input { margin: 0; }
+
+.monomind-sync-for-notion-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14em, 1fr));
+  gap: var(--size-4-3);
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.monomind-sync-for-notion-column-title {
+  margin-bottom: var(--size-4-1);
+  font-weight: var(--font-semibold);
+}
+
+.monomind-sync-for-notion-part {
+  margin-bottom: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-2);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.monomind-sync-for-notion-problem { color: var(--text-error); }
+.monomind-sync-for-notion-good { color: var(--text-success); }
+
+.monomind-sync-for-notion-guide {
+  margin: 0 0 var(--size-4-4);
+  padding: 0 var(--size-4-4);
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
+}
+
+.monomind-sync-for-notion-guide summary {
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.monomind-sync-for-notion-steps { font-size: var(--font-ui-small); }
+.monomind-sync-for-notion-steps li { margin-block: var(--size-4-1); }
+
+.monomind-sync-for-notion-question {
+  padding: var(--size-4-3) var(--size-4-4) 0;
+  font-weight: var(--font-semibold);
+}
+
+.monomind-sync-for-notion-hint {
+  padding: var(--size-4-2) var(--size-4-4);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.monomind-sync-for-notion-kind { color: var(--text-muted); }
+
+/* Notion blocks that Markdown has no word for. Notes hold them as callouts. */
+.callout[data-callout="columns"],
+.callout[data-callout="column"],
+.callout[data-callout="toggle"] {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  mix-blend-mode: normal;
+}
+
+.callout[data-callout="columns"] > .callout-title,
+.callout[data-callout="column"] > .callout-title,
+.callout[data-callout="toggle"] > .callout-title .callout-icon { display: none; }
+
+.callout[data-callout="columns"] > .callout-content {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-6);
+  padding: 0;
+}
+
+.callout[data-callout="columns"] > .callout-content > * { flex: 1 1 12em; min-width: 0; }
+.callout[data-callout="column"] > .callout-content { padding: 0; }
+
+.callout[data-callout="toggle"] { margin-block: var(--p-spacing); }
+
+.callout[data-callout="toggle"] > .callout-title {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  color: inherit;
+}
+
+.callout[data-callout="toggle"] > .callout-title .callout-title-inner { font-weight: inherit; }
+.callout[data-callout="toggle"] > .callout-content { padding-inline-start: var(--size-4-6); }
+.callout[data-callout="toggle"][data-callout-metadata*="h1"] > .callout-title { font-size: var(--h1-size); font-weight: var(--h1-weight); }
+.callout[data-callout="toggle"][data-callout-metadata*="h2"] > .callout-title { font-size: var(--h2-size); font-weight: var(--h2-weight); }
+.callout[data-callout="toggle"][data-callout-metadata*="h3"] > .callout-title { font-size: var(--h3-size); font-weight: var(--h3-weight); }
+.callout[data-callout="toggle"][data-callout-metadata*="h4"] > .callout-title { font-size: var(--h4-size); font-weight: var(--h4-weight); }
+
+/* Notion colors. */
+span[color="gray"], .callout[data-callout="toggle"][data-callout-metadata$="gray"] > .callout-title { color: rgb(120, 119, 116); }
+span[color="gray_bg"] { background: rgba(120, 119, 116, 0.2); }
+.callout[data-callout-metadata$="gray_bg"] { --callout-color: 120, 119, 116; }
+span[color="brown"], .callout[data-callout="toggle"][data-callout-metadata$="brown"] > .callout-title { color: rgb(159, 107, 83); }
+span[color="brown_bg"] { background: rgba(159, 107, 83, 0.2); }
+.callout[data-callout-metadata$="brown_bg"] { --callout-color: 159, 107, 83; }
+span[color="orange"], .callout[data-callout="toggle"][data-callout-metadata$="orange"] > .callout-title { color: rgb(var(--color-orange-rgb)); }
+span[color="orange_bg"] { background: rgba(var(--color-orange-rgb), 0.2); }
+.callout[data-callout-metadata$="orange_bg"] { --callout-color: var(--color-orange-rgb); }
+span[color="yellow"], .callout[data-callout="toggle"][data-callout-metadata$="yellow"] > .callout-title { color: rgb(var(--color-yellow-rgb)); }
+span[color="yellow_bg"] { background: rgba(var(--color-yellow-rgb), 0.2); }
+.callout[data-callout-metadata$="yellow_bg"] { --callout-color: var(--color-yellow-rgb); }
+span[color="green"], .callout[data-callout="toggle"][data-callout-metadata$="green"] > .callout-title { color: rgb(var(--color-green-rgb)); }
+span[color="green_bg"] { background: rgba(var(--color-green-rgb), 0.2); }
+.callout[data-callout-metadata$="green_bg"] { --callout-color: var(--color-green-rgb); }
+span[color="blue"], .callout[data-callout="toggle"][data-callout-metadata$="blue"] > .callout-title { color: rgb(var(--color-blue-rgb)); }
+span[color="blue_bg"] { background: rgba(var(--color-blue-rgb), 0.2); }
+.callout[data-callout-metadata$="blue_bg"] { --callout-color: var(--color-blue-rgb); }
+span[color="purple"], .callout[data-callout="toggle"][data-callout-metadata$="purple"] > .callout-title { color: rgb(var(--color-purple-rgb)); }
+span[color="purple_bg"] { background: rgba(var(--color-purple-rgb), 0.2); }
+.callout[data-callout-metadata$="purple_bg"] { --callout-color: var(--color-purple-rgb); }
+span[color="pink"], .callout[data-callout="toggle"][data-callout-metadata$="pink"] > .callout-title { color: rgb(var(--color-pink-rgb)); }
+span[color="pink_bg"] { background: rgba(var(--color-pink-rgb), 0.2); }
+.callout[data-callout-metadata$="pink_bg"] { --callout-color: var(--color-pink-rgb); }
+span[color="red"], .callout[data-callout="toggle"][data-callout-metadata$="red"] > .callout-title { color: rgb(var(--color-red-rgb)); }
+span[color="red_bg"] { background: rgba(var(--color-red-rgb), 0.2); }
+.callout[data-callout-metadata$="red_bg"] { --callout-color: var(--color-red-rgb); }

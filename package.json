@@ -1,0 +1,23 @@
+{
+  "name": "monomind-sync-for-notion",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Push, pull or keep individual notes in sync with Notion pages.",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "author": "Monomind",
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.config.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "lint": "eslint src"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "^1.16.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}

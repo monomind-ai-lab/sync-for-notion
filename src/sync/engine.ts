@@ -1,0 +1,359 @@
+// Monomind Sync for Notion. Copyright (C) 2026 Monomind. Additional terms under GPL section 7(b) are in NOTICE.
+// SPDX-License-Identifier: GPL-3.0-only
+// Decides which way a note should go, and never overwrites an edit the user has not been asked about.
+import { comparableNote, comparableNotion, isNotionFile, parseNote, parseNotion, stripSignedQueries, type Block, type ImageKey, type ImageRef, type ParsedBody } from "../convert/blocks";
+import { alignBlocks, diffBlocks, mergeIntoNote, planNotionUpdate, visibleBlocks } from "../convert/merge";
+import type { NotionBody, NotionImageBlock, NotionPage, NotionPlace } from "../notion/client";
+
+export interface SyncedImage { path: string; modified: number; size: number; notionFile: string; }
+
+/** What both sides looked like when they last matched. */
+export interface SyncRecord {
+  pageId: string;
+  noteHash: string;
+  notionHash: string;
+  noteTitle: string;
+  notionTitle: string;
+  notionEditedAt: string;
+  /** When the Notion side was last read in full. */
+  checkedAt: number;
+  syncedAt: number;
+  images: SyncedImage[];
+}
+
+export interface NoteContent { title: string; body: string; }
+export interface LocalImage { path: string; name: string; type: string; modified: number; size: number; }
+
+/** The parts of the vault the engine needs. `Note` is whatever the vault uses to identify a note. */
+export interface NoteStore<Note> {
+  read(note: Note): Promise<NoteContent>;
+  pageId(note: Note): Promise<string | null>;
+  link(note: Note, pageId: string): Promise<void>;
+  /** Other notes that claim the same Notion page. */
+  othersLinkedTo(pageId: string, note: Note): string[];
+  /** Writes only if the body is still `expected`. Returns false when the note changed in the meantime. */
+  writeBody(note: Note, expected: string, next: string): Promise<boolean>;
+  rename(note: Note, title: string): Promise<string>;
+  findImage(note: Note, target: string): LocalImage | null;
+  readImage(path: string): Promise<ArrayBuffer>;
+  saveImage(note: Note, url: string): Promise<LocalImage>;
+  backup(title: string, side: "Obsidian" | "Notion", text: string): Promise<void>;
+}
+
+export interface RecordStore {
+  get(pageId: string): SyncRecord | null;
+  save(record: SyncRecord): Promise<void>;
+}
+
+export interface NotionApi {
+  getPage(pageId: string): Promise<NotionPage>;
+  getBody(pageId: string): Promise<NotionBody>;
+  createPage(place: NotionPlace, title: string, markdown: string): Promise<NotionPage>;
+  setTitle(pageId: string, title: string): Promise<void>;
+  replaceBody(pageId: string, markdown: string): Promise<NotionBody>;
+  editBody(pageId: string, edits: Array<{ oldText: string; newText: string }>): Promise<NotionBody>;
+  uploadImage(name: string, type: string, bytes: ArrayBuffer): Promise<string>;
+  listImages(pageId: string): Promise<NotionImageBlock[]>;
+  setImageFile(blockId: string, uploadId: string): Promise<void>;
+  deleteBlock(blockId: string): Promise<void>;
+}
+
+export type SyncMode = "auto" | "push" | "pull";
+
+export interface Difference { inNote: string[]; inNotion: string[]; noteTitle: string; notionTitle: string; }
+
+export type SyncResult =
+  /** `altered` lists note blocks that Notion saved differently from what was sent. */
+  | { kind: "unchanged" | "pushed" | "pulled" | "created"; altered?: string[] }
+  /** Continuing would overwrite something, so the user has to choose. */
+  | { kind: "ask"; reason: "both-changed" | "notion-newer" | "note-newer" | "emptied" | "first-link"; difference: Difference };
+
+export class SyncError extends Error {}
+
+const PLACEHOLDER = "https://example.com/monomind-sync-for-notion/";
+/** Notion reports edit times to the minute, so a read this close to an edit may have missed a later one. */
+const EDIT_TIME_MARGIN = 120_000;
+
+interface State<Note> {
+  note: Note;
+  pageId: string;
+  page: NotionPage;
+  content: NoteContent;
+  notionText: string;
+  record: SyncRecord | null;
+  noteHash: string;
+  notionHash: string;
+  local: ParsedBody;
+  remote: ParsedBody;
+}
+
+export class SyncEngine<Note> {
+  constructor(
+    private readonly notes: NoteStore<Note>,
+    private readonly notion: NotionApi,
+    private readonly records: RecordStore,
+    private readonly now: () => number = Date.now
+  ) {}
+
+  /** Puts a note into Notion for the first time. */
+  async create(note: Note, place: NotionPlace): Promise<SyncResult> {
+    if (await this.notes.pageId(note)) throw new SyncError("This note is already linked to a Notion page.");
+    const content = await this.notes.read(note);
+    const local = parseNote(content.body);
+    const pictures = await this.uploadImages(note, local.blocks);
+    const text = joinNotion(local, pictures.text);
+    const page = await this.notion.createPage(place, content.title, text);
+    // Link first: if a later step fails, the next sync still knows which page belongs to this note.
+    await this.notes.link(note, page.id);
+    await this.attachImages(page.id, pictures.uploads);
+    const body = await this.readBody(page.id);
+    await this.remember(page.id, content, { ...page, title: page.title || content.title, editedAt: "" }, body, this.pairImages(note, local, body));
+    return { kind: "created", altered: alteredBlocks(local, body) };
+  }
+
+  async sync(note: Note, mode: SyncMode, force = false): Promise<SyncResult> {
+    const state = await this.inspect(note, mode === "auto");
+    if (state === "unchanged") return { kind: "unchanged" };
+    const { record, content, page } = state;
+
+    const sameBody = sameBlocks(state.local, state.remote);
+    const noteChanged = !record || state.noteHash !== record.noteHash || content.title !== record.noteTitle;
+    const notionChanged = !record || state.notionHash !== record.notionHash || page.title !== record.notionTitle;
+    const sameTitle = record ? content.title === record.noteTitle && page.title === record.notionTitle : content.title === page.title;
+
+    if (sameBody && (sameTitle || (record && content.title === page.title))) {
+      if (noteChanged || notionChanged || (record && this.isStale(record, page))) await this.rememberState(state);
+      return { kind: "unchanged" };
+    }
+
+    let direction: "push" | "pull" | null = null;
+    let reason: "both-changed" | "notion-newer" | "note-newer" | "first-link" = "both-changed";
+    if (!record) {
+      reason = "first-link";
+      if (!content.body.trim() && mode !== "push") direction = "pull";
+      else if (!state.notionText.trim() && mode !== "pull") direction = "push";
+    } else if (noteChanged && !notionChanged) {
+      reason = "note-newer";
+      if (mode !== "pull") direction = "push";
+    } else if (notionChanged && !noteChanged) {
+      reason = "notion-newer";
+      if (mode !== "push") direction = "pull";
+    } else if (!noteChanged && !notionChanged) {
+      // Both match the last sync, yet differ in a way that cannot be carried over. Nothing to do.
+      if (this.isStale(record, page)) await this.rememberState(state);
+      return { kind: "unchanged" };
+    }
+
+    const difference = describeDifference(state);
+    if (!direction) {
+      if (!force || mode === "auto") return { kind: "ask", reason, difference };
+      direction = mode;
+      if (direction === "push" && notionChanged) await this.notes.backup(page.title, "Notion", state.notionText);
+      if (direction === "pull" && noteChanged) await this.notes.backup(content.title, "Obsidian", content.body);
+    } else if (mode === "auto") {
+      const [source, target] = direction === "push" ? [content.body, state.notionText] : [state.notionText, content.body];
+      if (!source.trim() && target.trim()) return { kind: "ask", reason: "emptied", difference };
+    }
+
+    if (direction === "push") return { kind: "pushed", altered: await this.push(state, noteChanged || force) };
+    await this.pull(state, notionChanged || force);
+    return { kind: "pulled" };
+  }
+
+  private async inspect(note: Note, quick: boolean): Promise<State<Note> | "unchanged"> {
+    const pageId = await this.notes.pageId(note);
+    if (!pageId) throw new SyncError("This note is not linked to a Notion page yet.");
+    const others = this.notes.othersLinkedTo(pageId, note);
+    if (others.length) throw new SyncError(`Another note is linked to the same Notion page: ${others[0]}. Unlink one of them first.`);
+    const page = await this.notion.getPage(pageId);
+    if (page.inTrash) throw new SyncError("The Notion page is in the trash. Restore it in Notion, or unlink this note.");
+    const record = this.records.get(pageId);
+    const content = await this.notes.read(note);
+    const noteHash = await hash(comparableNote(content.body));
+    if (quick && record && noteHash === record.noteHash && content.title === record.noteTitle && page.title === record.notionTitle && !this.isStale(record, page)) {
+      return "unchanged";
+    }
+    const notionText = await this.readBody(pageId);
+    return {
+      note, pageId, page, content, notionText, record, noteHash,
+      notionHash: await hash(comparableNotion(notionText)),
+      local: parseNote(content.body, this.imageKey(note, record)),
+      remote: parseNotion(notionText)
+    };
+  }
+
+  /** True when Notion may hold something newer than what was last read. */
+  private isStale(record: SyncRecord, page: NotionPage): boolean {
+    return page.editedAt !== record.notionEditedAt || record.checkedAt - Date.parse(page.editedAt) < EDIT_TIME_MARGIN;
+  }
+
+  private async readBody(pageId: string): Promise<string> {
+    const body = await this.notion.getBody(pageId);
+    if (!body.complete) throw new SyncError("This Notion page is too large to read in full, so it can't be synced safely.");
+    return body.markdown;
+  }
+
+  private async push(state: State<Note>, updateTitle: boolean): Promise<string[]> {
+    const { note, pageId, content, record } = state;
+    // Plan once before uploading, so a page that can't be edited safely is refused without side effects.
+    planNotionUpdate(state.remote, state.local);
+    const pairs = alignBlocks(state.remote.blocks, state.local.blocks);
+    const kept = new Set(pairs);
+    const pictures = await this.uploadImages(note, state.local.blocks.filter((_block, index) => !kept.has(index)));
+    const plan = planNotionUpdate(state.remote, state.local, (block) => pictures.text.get(block) ?? block.converted);
+
+    if (plan.removedImages.length) {
+      const blocks = await this.notion.listImages(pageId);
+      for (const removed of plan.removedImages) {
+        const file = stripSignedQueries(removed.image!.target);
+        const at = blocks.findIndex((block) => stripSignedQueries(block.url) === file);
+        if (at < 0) throw new SyncError("An image you removed could not be found in Notion. Remove it there, then sync again.");
+        await this.notion.deleteBlock(blocks[at].id);
+        blocks.splice(at, 1);
+      }
+    }
+    let after = plan.mode === "edit" ? await this.notion.editBody(pageId, plan.edits)
+      : plan.mode === "replace" ? await this.notion.replaceBody(pageId, plan.fullText) : null;
+    if (pictures.uploads.size) await this.attachImages(pageId, pictures.uploads);
+    if (updateTitle && content.title !== state.page.title && (!record || content.title !== record.noteTitle || state.page.title !== record.notionTitle)) {
+      await this.notion.setTitle(pageId, content.title);
+      state.page.title = content.title;
+    }
+    if (!after || !after.complete || pictures.uploads.size || plan.removedImages.length) after = { markdown: await this.readBody(pageId), complete: true };
+    // The edit time is left blank on purpose: the next check then reads the page once more and catches edits made during this push.
+    await this.remember(pageId, content, { ...state.page, editedAt: "" }, after.markdown, this.pairImages(note, state.local, after.markdown));
+    return alteredBlocks(state.local, after.markdown);
+  }
+
+  private async pull(state: State<Note>, updateTitle: boolean): Promise<void> {
+    const { note, pageId, content, page, record } = state;
+    const matched = new Set(alignBlocks(state.local.blocks, visibleBlocks(state.remote)));
+    const texts = new Map<Block, string>();
+    const images: SyncedImage[] = [];
+    for (const [index, block] of visibleBlocks(state.remote).entries()) {
+      if (matched.has(index) || !block.image) continue;
+      const { target, caption } = block.image;
+      if (!isNotionFile(target)) { texts.set(block, block.raw); continue; }
+      const saved = await this.notes.saveImage(note, target);
+      images.push({ path: saved.path, modified: saved.modified, size: saved.size, notionFile: stripSignedQueries(target) });
+      texts.set(block, `![[${saved.path}${caption ? `|${caption.replace(/[[\]|]/g, " ")}` : ""}]]`);
+    }
+    const next = mergeIntoNote(state.local, state.remote, (block) => texts.get(block) ?? block.converted);
+    if (next !== content.body && !await this.notes.writeBody(note, content.body, next)) {
+      throw new SyncError("The note was edited while it was syncing. Nothing was overwritten, and it will be checked again.");
+    }
+    let title = content.title;
+    if (updateTitle && page.title && page.title !== content.title && (!record || page.title !== record.notionTitle || content.title !== record.noteTitle)) {
+      title = await this.notes.rename(note, page.title);
+    }
+    const used = parseNote(next).blocks.flatMap((block) => block.image?.local ? [this.notes.findImage(note, block.image.target)?.path] : []);
+    const known = [...images, ...(record?.images ?? [])].filter((image, index, all) =>
+      used.includes(image.path) && all.findIndex((other) => other.path === image.path) === index);
+    await this.remember(pageId, { title, body: next }, page, state.notionText, known);
+  }
+
+  // ---------------------------------------------------------------- Images
+
+  private imageKey(note: Note, record: SyncRecord | null): ImageKey {
+    return (image: ImageRef) => {
+      if (!image.local) return stripSignedQueries(image.target);
+      const file = this.notes.findImage(note, image.target);
+      if (!file) return `missing:${image.target}`;
+      const synced = record?.images.find((entry) => entry.path === file.path && entry.modified === file.modified && entry.size === file.size);
+      return synced?.notionFile ?? `new:${file.path}:${file.modified}`;
+    };
+  }
+
+  /** Uploads local pictures and gives each a temporary address that can be found again on the page. */
+  private async uploadImages(note: Note, blocks: Block[]): Promise<{ text: Map<Block, string>; uploads: Map<string, string> }> {
+    const text = new Map<Block, string>();
+    const uploads = new Map<string, string>();
+    for (const block of blocks) {
+      if (!block.image?.local) continue;
+      const file = this.notes.findImage(note, block.image.target);
+      if (!file) throw new SyncError(`The image ${block.image.target} is not in your vault.`);
+      if (!file.type) throw new SyncError(`Notion can't show ${file.name}. Use a PNG, JPEG, GIF, WebP or SVG image.`);
+      if (file.size > 20 * 1024 * 1024) throw new SyncError(`${file.name} is larger than 20 MB, which is the most Notion accepts here.`);
+      const uploadId = await this.notion.uploadImage(file.name, file.type, await this.notes.readImage(file.path));
+      const address = `${PLACEHOLDER}${crypto.randomUUID()}.png`;
+      uploads.set(address, uploadId);
+      text.set(block, `![${block.image.caption.replace(/[[\]\\]/g, "\\$&")}](${address})`);
+    }
+    return { text, uploads };
+  }
+
+  private async attachImages(pageId: string, uploads: Map<string, string>): Promise<void> {
+    if (!uploads.size) return;
+    const placed = (await this.notion.listImages(pageId)).filter((block) => uploads.has(block.url));
+    try {
+      if (placed.length !== uploads.size) throw new SyncError("Notion did not keep every image in place.");
+      for (const block of placed) await this.notion.setImageFile(block.id, uploads.get(block.url)!);
+    } catch (error) {
+      // Do not leave broken pictures behind.
+      for (const block of (await this.notion.listImages(pageId)).filter((image) => uploads.has(image.url))) await this.notion.deleteBlock(block.id);
+      throw error;
+    }
+  }
+
+  /** Both bodies hold the same images in the same order right after a push. */
+  private pairImages(note: Note, local: ParsedBody, notionText: string): SyncedImage[] {
+    const here = local.blocks.filter((block) => block.image);
+    const there = parseNotion(notionText).blocks.filter((block) => block.image);
+    if (here.length !== there.length) return [];
+    return here.flatMap((block, index) => {
+      const file = block.image!.local ? this.notes.findImage(note, block.image!.target) : null;
+      return file ? [{ path: file.path, modified: file.modified, size: file.size, notionFile: stripSignedQueries(there[index].image!.target) }] : [];
+    });
+  }
+
+  // ---------------------------------------------------------------- Records
+
+  private async rememberState(state: State<Note>): Promise<void> {
+    const paired = this.pairImages(state.note, state.local, state.notionText);
+    await this.remember(state.pageId, state.content, state.page, state.notionText, paired.length ? paired : state.record?.images ?? []);
+  }
+
+  private async remember(pageId: string, content: NoteContent, page: NotionPage, notionText: string, images: SyncedImage[]): Promise<void> {
+    const time = this.now();
+    await this.records.save({
+      pageId,
+      noteHash: await hash(comparableNote(content.body)),
+      notionHash: await hash(comparableNotion(notionText)),
+      noteTitle: content.title,
+      notionTitle: page.title,
+      notionEditedAt: page.editedAt,
+      checkedAt: time,
+      syncedAt: time,
+      images
+    });
+  }
+}
+
+function joinNotion(body: ParsedBody, texts: Map<Block, string>): string {
+  return planNotionUpdate({ blocks: [], tail: "" }, body, (block) => texts.get(block) ?? block.converted).fullText;
+}
+
+function sameBlocks(local: ParsedBody, remote: ParsedBody): boolean {
+  const diff = diffBlocks(visibleBlocks(local), visibleBlocks(remote));
+  return !diff.onlyLeft.length && !diff.onlyRight.length;
+}
+
+/** Images are compared by position elsewhere, since their address changes on upload. */
+function alteredBlocks(sent: ParsedBody, received: string): string[] {
+  return diffBlocks(visibleBlocks(sent), parseNotion(received).blocks).onlyLeft.filter((block) => !block.image).map((block) => block.raw);
+}
+
+function describeDifference<Note>(state: State<Note>): Difference {
+  const diff = diffBlocks(visibleBlocks(state.local), visibleBlocks(state.remote));
+  return {
+    inNote: diff.onlyLeft.map((block) => block.raw),
+    inNotion: diff.onlyRight.map((block) => block.image && isNotionFile(block.image.target) ? `Image ${block.image.caption}`.trim() : block.converted),
+    noteTitle: state.content.title,
+    notionTitle: state.page.title
+  };
+}
+
+async function hash(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
