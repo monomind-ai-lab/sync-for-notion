@@ -6,6 +6,8 @@ const API = "https://api.notion.com/v1";
 const API_VERSION = "2026-03-11";
 const MARKDOWN_VERSION = "v2";
 const MAX_ATTEMPTS = 4;
+/** Our own code for a page request that was given a database. */
+const IS_DATABASE = "is_database";
 
 export class NotionError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -22,6 +24,15 @@ export interface NotionPage {
   editedAt: string;
   inTrash: boolean;
 }
+
+/** Somewhere a new page can be created. For a database, `id` names the data source that holds its pages. */
+export interface NotionPlace {
+  kind: "page" | "database";
+  id: string;
+  title: string;
+}
+
+export interface NotionConnection { name: string; workspace: string; }
 
 export interface NotionBody { markdown: string; complete: boolean; }
 
@@ -51,9 +62,53 @@ export class NotionClient {
     return readBody(await this.call("GET", `/pages/${pageId}/markdown?markdown_version=${MARKDOWN_VERSION}`));
   }
 
-  async createPage(parentId: string, title: string, markdown: string): Promise<NotionPage> {
+  /** Which connection the token belongs to. */
+  async getConnection(): Promise<NotionConnection> {
+    const user = await this.call("GET", "/users/me");
+    return { name: asString(user.name), workspace: asString(asObject(user.bot).workspace_name) };
+  }
+
+  /** Pages and databases the connection can reach. Databases come first, and pages that are database rows last. */
+  async findPlaces(query = ""): Promise<NotionPlace[]> {
+    const search = (value: "page" | "data_source"): Promise<Json> => this.call("POST", "/search", {
+      ...(query ? { query } : { sort: { timestamp: "last_edited_time", direction: "descending" } }),
+      filter: { property: "object", value },
+      page_size: 50
+    });
+    const [databases, pages] = await Promise.all([search("data_source"), search("page")]);
+    const usable = (item: Json): boolean => item.in_trash !== true && item.archived !== true;
+    const found = asList(pages.results).filter(usable);
+    const isRow = (page: Json): boolean => /^(?:database|data_source)_id$/.test(asString(asObject(page.parent).type));
+    return [
+      ...asList(databases.results).filter(usable).map((source): NotionPlace => ({ kind: "database", id: asString(source.id), title: plainText(source.title) })),
+      ...[...found.filter((page) => !isRow(page)), ...found.filter(isRow)].map((page): NotionPlace => ({ kind: "page", id: asString(page.id), title: readPage(page).title }))
+    ];
+  }
+
+  /** What a link points to. A database made of several data sources gives one place for each. */
+  async placesAt(id: string): Promise<NotionPlace[]> {
+    try {
+      const page = await this.getPage(id);
+      if (page.inTrash) throw new NotionError(400, "in_trash", "That page is in Notion's trash.");
+      return [{ kind: "page", id: page.id, title: page.title }];
+    } catch (error) {
+      const maybeDatabase = error instanceof NotionError && (error.code === IS_DATABASE || error.status === 404);
+      if (!maybeDatabase) throw error;
+    }
+    const database = await this.call("GET", `/databases/${id}`);
+    if (database.in_trash === true) throw new NotionError(400, "in_trash", "That database is in Notion's trash.");
+    const title = plainText(database.title);
+    const sources = asList(database.data_sources);
+    if (!sources.length) throw new NotionError(400, "no_data_source", "That link shows a database that lives somewhere else. Open the original database in Notion and use its link.");
+    return sources.map((source) => {
+      const name = asString(source.name);
+      return { kind: "database", id: asString(source.id), title: sources.length > 1 && name && name !== title ? `${title || "Untitled"} / ${name}` : title || name };
+    });
+  }
+
+  async createPage(place: Pick<NotionPlace, "kind" | "id">, title: string, markdown: string): Promise<NotionPage> {
     return readPage(await this.call("POST", "/pages", {
-      parent: { type: "page_id", page_id: parentId },
+      parent: place.kind === "database" ? { type: "data_source_id", data_source_id: place.id } : { type: "page_id", page_id: place.id },
       properties: { title: titleValue(title) },
       ...(markdown.trim() ? { markdown, markdown_version: MARKDOWN_VERSION } : {})
     }));
@@ -156,20 +211,23 @@ function describeError(response: { status: number; json: unknown; text: string }
   try { details = asObject(response.json); } catch { /* Gateways answer with HTML. */ }
   const code = asString(details.code);
   const message = asString(details.message);
-  if (response.status === 401) return new NotionError(401, code, "Notion rejected the token. Check it in the plugin settings.");
-  if (response.status === 403) return new NotionError(403, code, "The Notion connection is not allowed to do this. Give it permission to read, update and insert content.");
-  if (response.status === 404) return new NotionError(404, code, "Notion can't find this page. In Notion, open the page's ••• menu, choose Connections, and add your connection.");
+  if (response.status === 401) return new NotionError(401, code, "Notion didn't accept the token. Copy it again from your connection's Configuration tab and save it in the plugin settings.");
+  if (response.status === 403) return new NotionError(403, code, "Your Notion connection isn't allowed to do this. In its Configuration tab, turn on reading, updating and inserting content.");
+  if (response.status === 404) return new NotionError(404, code, "The plugin can't see this in Notion. Open it in Notion, choose ••• at the top right, then Connections, and add your connection. Then try again.");
   if (response.status === 429) return new NotionError(429, code, "Notion is limiting requests right now. Try again in a minute.");
+  if (/is a database, not a page/i.test(message)) return new NotionError(response.status, IS_DATABASE, "That link opens a whole database. In Notion, open the page you want inside it, then copy that page's link.");
   return new NotionError(response.status, code, message ? `Notion said: ${message}` : `Notion answered with error ${response.status}.`);
 }
 
 const titleValue = (title: string): Json => ({ title: [{ type: "text", text: { content: title } }] });
 
+const plainText = (value: unknown): string => asList(value).map((part) => asString(part.plain_text) || asString(asObject(part.text).content)).join("");
+
 function readPage(page: Json): NotionPage {
   const property = Object.values(asObject(page.properties)).map(asObject).find((value) => value.type === "title" || Array.isArray(value.title));
   return {
     id: asString(page.id),
-    title: asList(property?.title).map((part) => asString(part.plain_text) || asString(asObject(part.text).content)).join(""),
+    title: plainText(property?.title),
     url: asString(page.url),
     editedAt: asString(page.last_edited_time),
     inTrash: page.in_trash === true || page.archived === true

@@ -3,7 +3,7 @@
 // Decides which way a note should go, and never overwrites an edit the user has not been asked about.
 import { comparableNote, comparableNotion, isNotionFile, parseNote, parseNotion, stripSignedQueries, type Block, type ImageKey, type ImageRef, type ParsedBody } from "../convert/blocks";
 import { alignBlocks, diffBlocks, mergeIntoNote, planNotionUpdate, visibleBlocks } from "../convert/merge";
-import type { NotionBody, NotionImageBlock, NotionPage } from "../notion/client";
+import type { NotionBody, NotionImageBlock, NotionPage, NotionPlace } from "../notion/client";
 
 export interface SyncedImage { path: string; modified: number; size: number; notionFile: string; }
 
@@ -48,7 +48,7 @@ export interface RecordStore {
 export interface NotionApi {
   getPage(pageId: string): Promise<NotionPage>;
   getBody(pageId: string): Promise<NotionBody>;
-  createPage(parentId: string, title: string, markdown: string): Promise<NotionPage>;
+  createPage(place: NotionPlace, title: string, markdown: string): Promise<NotionPage>;
   setTitle(pageId: string, title: string): Promise<void>;
   replaceBody(pageId: string, markdown: string): Promise<NotionBody>;
   editBody(pageId: string, edits: Array<{ oldText: string; newText: string }>): Promise<NotionBody>;
@@ -96,13 +96,13 @@ export class SyncEngine<Note> {
   ) {}
 
   /** Puts a note into Notion for the first time. */
-  async create(note: Note, parentId: string): Promise<SyncResult> {
+  async create(note: Note, place: NotionPlace): Promise<SyncResult> {
     if (await this.notes.pageId(note)) throw new SyncError("This note is already linked to a Notion page.");
     const content = await this.notes.read(note);
     const local = parseNote(content.body);
     const pictures = await this.uploadImages(note, local.blocks);
     const text = joinNotion(local, pictures.text);
-    const page = await this.notion.createPage(parentId, content.title, text);
+    const page = await this.notion.createPage(place, content.title, text);
     // Link first: if a later step fails, the next sync still knows which page belongs to this note.
     await this.notes.link(note, page.id);
     await this.attachImages(page.id, pictures.uploads);

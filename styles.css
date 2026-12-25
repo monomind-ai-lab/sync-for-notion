@@ -70,3 +70,32 @@
 }
 
 .monomind-sync-for-notion-problem { color: var(--text-error); }
+.monomind-sync-for-notion-good { color: var(--text-success); }
+
+.monomind-sync-for-notion-guide {
+  margin: 0 0 var(--size-4-4);
+  padding: 0 var(--size-4-4);
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
+}
+
+.monomind-sync-for-notion-guide summary {
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.monomind-sync-for-notion-steps { font-size: var(--font-ui-small); }
+.monomind-sync-for-notion-steps li { margin-block: var(--size-4-1); }
+
+.monomind-sync-for-notion-question {
+  padding: var(--size-4-3) var(--size-4-4) 0;
+  font-weight: var(--font-semibold);
+}
+
+.monomind-sync-for-notion-hint {
+  padding: var(--size-4-2) var(--size-4-4);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.monomind-sync-for-notion-kind { color: var(--text-muted); }

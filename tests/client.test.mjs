@@ -75,3 +75,36 @@ test("queued jobs never overlap, and a failure does not block the next", async (
   await assert.rejects(first); await second;
   assert.deepEqual(order, ["a", "b", "c"]);
 });
+
+const title = (text) => [{ plain_text: text }];
+const row = (name, parent) => ({ id: name, in_trash: false, parent: { type: parent }, properties: { Name: { type: "title", title: title(name) } } });
+
+test("new pages can go into a page or a database", async () => {
+  const w = client(answer(200, { id: ID }), answer(200, { id: ID }));
+  await w.c.createPage({ kind: "page", id: "p1" }, "T", "x");
+  await w.c.createPage({ kind: "database", id: "d1" }, "T", "x");
+  assert.deepEqual(w.sent.map((r) => JSON.parse(r.body).parent), [{ type: "page_id", page_id: "p1" }, { type: "data_source_id", data_source_id: "d1" }]);
+  assert.deepEqual(Object.keys(JSON.parse(w.sent[1].body).properties), ["title"]);
+});
+
+const NOT_A_PAGE = { code: "validation_error", message: `Provided ID ${ID} is a database, not a page. Use the retrieve database API instead.` };
+
+test("a database link leads to its data sources", async () => {
+  const one = client(answer(400, NOT_A_PAGE), answer(200, { title: title("Tasks"), data_sources: [{ id: "d1", name: "Tasks" }] }));
+  assert.deepEqual(await one.c.placesAt(ID), [{ kind: "database", id: "d1", title: "Tasks" }]);
+  assert.match(one.sent[1].url, /\/databases\//);
+  const two = client(answer(400, NOT_A_PAGE), answer(200, { title: title("Work"), data_sources: [{ id: "d1", name: "Tasks" }, { id: "d2", name: "Projects" }] }));
+  assert.deepEqual((await two.c.placesAt(ID)).map((p) => p.title), ["Work / Tasks", "Work / Projects"]);
+  await assert.rejects(client(answer(400, NOT_A_PAGE), answer(200, { title: [], data_sources: [] })).c.placesAt(ID), /original database/);
+  await assert.rejects(client(answer(404), answer(404)).c.placesAt(ID), /add your connection/);
+  await assert.rejects(client(answer(401)).c.placesAt(ID), /didn't accept the token/);
+  await assert.rejects(client(answer(400, NOT_A_PAGE)).c.getPage(ID), /opens a whole database/);
+});
+
+test("search lists databases first, database rows last, and leaves out the trash", async () => {
+  const w = client(
+    answer(200, { results: [{ id: "d", title: title("Tasks") }, { id: "gone", in_trash: true, title: title("Old") }] }),
+    answer(200, { results: [row("a row", "data_source_id"), row("a page", "page_id"), row("top", "workspace")] }));
+  assert.deepEqual((await w.c.findPlaces("t")).map((p) => `${p.kind} ${p.title}`), ["database Tasks", "page a page", "page top", "page a row"]);
+  assert.deepEqual(w.sent.map((r) => JSON.parse(r.body).filter.value), ["data_source", "page"]);
+});

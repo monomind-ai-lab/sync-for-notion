@@ -52,7 +52,7 @@ export class SyncBar {
     // Redrawing would drop keyboard focus, so skip it when nothing visible changed.
     const text = status.kind === "idle" ? plugin.describeSync(note) : status.text;
     const kept = plugin.notes.isKeptSynced(note);
-    const signature = JSON.stringify([note.path, linked, status.kind, text, kept]);
+    const signature = JSON.stringify([note.path, linked, status.kind, text, kept, plugin.settings.defaultPlace?.title]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.empty();
@@ -70,7 +70,7 @@ export class SyncBar {
       element.addEventListener("click", action);
     };
     if (!linked) {
-      button("Push to Notion", "Create a Notion page from this note", () => void plugin.push(note));
+      button("Push to Notion", plugin.settings.defaultPlace ? `Create a page in "${plugin.settings.defaultPlace.title || "Untitled"}"` : "Create a Notion page from this note. You choose where it goes.", () => void plugin.push(note));
       button("Link to page", "Connect this note to a page you already have in Notion", () => plugin.openLinkDialog(note));
       return;
     }

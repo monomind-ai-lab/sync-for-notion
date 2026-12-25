@@ -61,7 +61,7 @@ function setup() {
 async function linked(body = "one\n\ntwo **bold**\n\nthree\n") {
   const world = setup();
   const note = { title: "Note", body };
-  assert.equal((await world.engine.create(note, "parent")).kind, "created");
+  assert.equal((await world.engine.create(note, { kind: "page", id: "parent", title: "" })).kind, "created");
   world.later(10 * MINUTE);
   assert.equal((await world.engine.sync(note, "auto")).kind, "unchanged");
   world.log.length = 0;
@@ -201,7 +201,7 @@ test("images are uploaded, kept, added and removed", async () => {
   const w = setup();
   w.vaultImages.set("a.png", 1); w.vaultImages.set("b.png", 1);
   const note = { title: "Pics", body: "start\n\n![[a.png|300]]\n\nend\n" };
-  await w.engine.create(note, "parent");
+  await w.engine.create(note, { kind: "page", id: "parent", title: "" });
   const page = w.pages.get(note.page);
   assert.equal(page.text, "start\n\n![](https://s3.us-west-2.amazonaws.com/up0/a.png)\n\nend");
   w.later(10 * MINUTE);

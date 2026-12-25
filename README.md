@@ -19,12 +19,16 @@ Only the parts that changed are edited, so the rest of your note keeps its exact
 
 You need Obsidian 1.11.4 or later on a computer, and a Notion account.
 
-1. At [notion.so/profile/integrations](https://www.notion.so/profile/integrations), create an internal connection that can read, update and insert content. Copy its token.
-2. In Notion, open the page that should hold your synced notes. From its ••• menu, add the connection you made.
-3. In Obsidian, open **Settings → Monomind Sync for Notion**. Save the token, paste the link to that page, and choose **Check**.
-4. Open a note and choose **Push to Notion**.
+The plugin's settings walk you through these steps:
 
-To sync a page that is somewhere else in Notion, add the connection to that page too.
+1. Open [Notion's connections page](https://app.notion.com/developers/connections). Under **Build**, choose **Internal connections**, then **Create a new connection**. Only workspace owners can do this.
+2. In the connection's **Configuration** tab, check that it can read, update and insert content, and copy the token. In Obsidian, open **Settings → Monomind Sync for Notion**, paste it and choose **Save**.
+3. Share what you want to sync. In Notion, open a page or database, choose **••• → Connections → Add connection**, and pick your connection. Everything inside a shared page is shared too.
+4. Open a note and choose **Push to Notion**. Search for the page or database it should go into, or paste its link.
+
+If your new pages always go to the same place, set it as the default in the settings.
+
+A note pushed into a database becomes a page there. Its name fills the title, and the other properties are left for you to fill in.
 
 ## What syncs
 

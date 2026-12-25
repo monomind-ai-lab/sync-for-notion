@@ -1,13 +1,14 @@
 // Monomind Sync for Notion. Copyright (C) 2026 Monomind. Additional terms under GPL section 7(b) are in NOTICE.
 // SPDX-License-Identifier: GPL-3.0-only
 import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
-import { NotionClient, NotionError, parsePageId } from "./notion/client";
-import { NotionOnlyContentError } from "./convert/merge";
+import { NotionClient, type NotionPlace } from "./notion/client";
 import { AutoSync, JobQueue } from "./sync/auto";
 import { SyncEngine, SyncError, type RecordStore, type SyncMode, type SyncRecord, type SyncResult } from "./sync/engine";
 import { plainId, titleToFileName, VaultNotes } from "./sync/vault";
 import { SyncBar, type NoteStatus } from "./ui/bar";
 import { CompareDialog, PageLinkDialog } from "./ui/dialogs";
+import { explain } from "./ui/errors";
+import { PlacePicker } from "./ui/places";
 import { DEFAULT_SETTINGS, PageSyncSettingTab, type PluginSettings } from "./ui/settings";
 
 type Ask = Extract<SyncResult, { kind: "ask" }>;
@@ -30,7 +31,7 @@ const ASK_MESSAGE: Record<Ask["reason"], string> = {
 export default class MonomindSyncPlugin extends Plugin {
   settings: PluginSettings = { ...DEFAULT_SETTINGS };
   notes!: VaultNotes;
-  private client!: NotionClient;
+  client!: NotionClient;
   private engine!: SyncEngine<TFile>;
   private auto!: AutoSync<TFile>;
   private bar!: SyncBar;
@@ -41,7 +42,7 @@ export default class MonomindSyncPlugin extends Plugin {
   async onload(): Promise<void> {
     await this.loadSettings();
     this.notes = new VaultNotes(this.app, () => this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
-    this.client = new NotionClient(() => this.settings.tokenSecret ? this.app.secretStorage.getSecret(this.settings.tokenSecret)?.trim() ?? "" : "");
+    this.client = new NotionClient(() => this.token());
     const records: RecordStore = {
       get: (pageId) => this.settings.records[plainId(pageId)] ?? null,
       save: async (record: SyncRecord) => { this.settings.records[plainId(record.pageId)] = record; await this.saveSettings(); }
@@ -71,6 +72,7 @@ export default class MonomindSyncPlugin extends Plugin {
         if (!(file instanceof TFile) || file.extension !== "md") return;
         const linked = this.notes.linkedPage(file) !== null;
         menu.addItem((item) => item.setSection("action").setTitle("Push to Notion").setIcon("cloud-upload").onClick(() => void this.push(file)));
+        if (!linked && this.settings.defaultPlace) menu.addItem((item) => item.setSection("action").setTitle("Push to Notion and choose where").setIcon("folder-search").onClick(() => void this.pushToChosenPlace(file)));
         if (linked) menu.addItem((item) => item.setSection("action").setTitle("Pull from Notion").setIcon("cloud-download").onClick(() => void this.pull(file)));
       }));
       this.registerDomEvent(window, "focus", () => void this.auto.checkAll());
@@ -121,6 +123,7 @@ export default class MonomindSyncPlugin extends Plugin {
       });
     };
     onNote("push", "Push this note to Notion", (note) => void this.push(note), false);
+    onNote("push-to-place", "Push this note to a new page in Notion and choose where", (note) => void this.pushToChosenPlace(note), false);
     onNote("pull", "Pull this note from Notion", (note) => void this.pull(note));
     onNote("toggle-keep-synced", "Turn keep synced on or off for this note", (note) => void this.setKeepSynced(note, !this.notes.isKeptSynced(note)));
     onNote("open-page", "Open this note in Notion", (note) => this.openInNotion(note));
@@ -132,9 +135,21 @@ export default class MonomindSyncPlugin extends Plugin {
 
   async push(note: TFile): Promise<void> {
     if (await this.notes.pageId(note)) return this.run(note, "push");
-    const parent = parsePageId(this.settings.parentPage);
-    if (!parent) { new Notice("Choose a parent page in the Monomind Sync for Notion settings first."); return; }
-    return this.run(note, "create", false, parent);
+    if (this.settings.defaultPlace) return this.run(note, "create", false, this.settings.defaultPlace);
+    return this.pushToChosenPlace(note);
+  }
+
+  /** Asks where the note's new page should go, whatever the default is. */
+  async pushToChosenPlace(note: TFile): Promise<void> {
+    if (!this.hasToken()) { new Notice("Connect Notion first. The steps are in the settings for Monomind Sync for Notion."); return; }
+    if (await this.notes.pageId(note)) { new Notice("This note already has a Notion page. Unlink it first to create another."); return; }
+    new PlacePicker(this.app, this.client, `Where should "${note.basename}" go in Notion?`, (place) => void this.run(note, "create", false, place)).open();
+  }
+
+  hasToken(): boolean { return this.token() !== ""; }
+
+  private token(): string {
+    return this.settings.tokenSecret ? this.app.secretStorage.getSecret(this.settings.tokenSecret)?.trim() ?? "" : "";
   }
 
   async pull(note: TFile): Promise<void> { return this.run(note, "pull"); }
@@ -212,15 +227,6 @@ export default class MonomindSyncPlugin extends Plugin {
     if (pageId) window.open(`https://www.notion.so/${plainId(pageId)}`);
   }
 
-  async checkConnection(): Promise<string> {
-    const parent = parsePageId(this.settings.parentPage);
-    if (!parent) return "Add a parent page link first.";
-    try {
-      const page = await this.client.getPage(parent);
-      return page.inTrash ? "Connected, but the parent page is in the trash." : `Connected. New pages go into "${page.title || "Untitled"}".`;
-    } catch (error) { return explain(error); }
-  }
-
   // ---------------------------------------------------------------- Running a sync
 
   statusOf(note: TFile): NoteStatus { return this.statuses.get(note) ?? { kind: "idle" }; }
@@ -243,15 +249,15 @@ export default class MonomindSyncPlugin extends Plugin {
   }
 
   /** "review" syncs like "auto" but shows the comparison straight away when a choice is needed. */
-  private async run(note: TFile, action: SyncMode | "create" | "review", force = false, parent = ""): Promise<void> {
+  private async run(note: TFile, action: SyncMode | "create" | "review", force = false, place: NotionPlace | null = null): Promise<void> {
     const automatic = action === "auto";
     await this.queue.add(async () => {
       if (automatic && !this.notes.isKeptSynced(note)) return;
       const before = this.statusOf(note);
       if (!automatic) this.setStatus(note, { kind: "working", text: action === "pull" ? "Pulling from Notion" : action === "review" ? "Comparing with Notion" : "Pushing to Notion" });
       try {
-        const result = action === "create" ? await this.engine.create(note, parent)
-          : await this.engine.sync(note, action === "review" ? "auto" : action, force);
+        const result = action === "create" && place ? await this.engine.create(note, place)
+          : await this.engine.sync(note, action === "review" || action === "create" ? "auto" : action, force);
         if (result.kind !== "ask") {
           this.setStatus(note, { kind: "idle" });
           if (result.altered?.length) {
@@ -281,11 +287,4 @@ export default class MonomindSyncPlugin extends Plugin {
       choose: (keep) => void this.run(note, keep === "note" ? "push" : "pull", true)
     }).open();
   }
-}
-
-function explain(error: unknown): string {
-  if (error instanceof SyncError || error instanceof NotionError || error instanceof NotionOnlyContentError) return error.message;
-  console.error("Monomind Sync for Notion", error);
-  const message = error instanceof Error ? error.message : String(error);
-  return /net::|network|ENOTFOUND|ECONN|offline/i.test(message) ? "Could not reach Notion. Check your internet connection." : `Something went wrong: ${message}`;
 }
