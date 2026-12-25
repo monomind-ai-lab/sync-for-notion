@@ -17,7 +17,7 @@ function setup() {
   const sign = (text) => text.replace(/(amazonaws\.com\/[^\s)?]+)/g, `$1?sig=${++files}`);
   const imagesOf = (page) => [...page.text.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((m) => ({ id: m[1], url: m[1] }));
   const notion = {
-    async getPage(id) { const p = pages.get(id); return { id, title: p.title, url: "", editedAt: p.editedAt, inTrash: Boolean(p.inTrash) }; },
+    async getPage(id) { const p = pages.get(id); if (!p) throw Object.assign(new Error("not found"), { status: 404 }); return { id, title: p.title, url: "", editedAt: p.editedAt, inTrash: Boolean(p.inTrash) }; },
     async getBody(id) { return { markdown: sign(pages.get(id).text), complete: !pages.get(id).huge }; },
     async createPage(parent, title, markdown) { const id = `page${pages.size}`; const p = { title, text: tidy(markdown) }; touch(p); pages.set(id, p); return notion.getPage(id); },
     async setTitle(id, title) { log.push("title"); pages.get(id).title = title; touch(pages.get(id)); },
@@ -162,6 +162,41 @@ test("an emptied side is not copied over automatically", async () => {
   v.editNotion(v.note.page, { text: "" });
   assert.equal((await v.engine.sync(v.note, "auto")).reason, "emptied");
   assert.match(v.note.body, /one/);
+});
+
+test("pulling an emptied page, or pushing an emptied note, asks first and keeps a copy", async () => {
+  const w = await linked();
+  const before = w.note.body;
+  w.editNotion(w.note.page, { text: "" });
+  assert.equal((await w.engine.sync(w.note, "pull")).reason, "emptied");
+  assert.equal(w.note.body, before);
+  await w.engine.sync(w.note, "pull", true);
+  assert.equal(w.note.body.trim(), "");
+  assert.deepEqual(w.backups, [{ title: "Note", side: "Obsidian", text: before }]);
+  const v = await linked();
+  v.note.body = "";
+  assert.equal((await v.engine.sync(v.note, "push")).reason, "emptied");
+  assert.match(v.page().text, /one/);
+});
+
+test("a deleted page never changes the note, and the note can get a new page", async () => {
+  for (const [remove, inTrash] of [[(w) => { w.page().inTrash = true; }, true], [(w) => { w.pages.delete(w.note.page); }, false]]) {
+    const w = await linked();
+    const before = structuredClone(w.note);
+    await w.engine.checkPage(w.note);
+    await assert.rejects(w.engine.recreate(w.note, { kind: "page", id: "p", title: "" }), /available again/);
+    remove(w);
+    for (const [mode, force] of [["auto", false], ["push", false], ["pull", false], ["push", true], ["pull", true]]) {
+      await assert.rejects(w.engine.sync(w.note, mode, force), (error) => error.inTrash === inTrash);
+    }
+    await assert.rejects(w.engine.checkPage(w.note), (error) => error.inTrash === inTrash);
+    assert.deepEqual(w.note, before);
+    w.pages.set("filler", { text: "" });
+    assert.equal((await w.engine.recreate(w.note, { kind: "page", id: "p", title: "" })).kind, "created");
+    assert.notEqual(w.note.page, before.page);
+    assert.equal(w.note.body, before.body);
+    assert.equal((await w.engine.sync(w.note, "auto")).kind, "unchanged");
+  }
 });
 
 test("titles follow renames, and unusual Notion titles survive a push", async () => {

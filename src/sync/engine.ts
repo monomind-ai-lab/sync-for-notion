@@ -3,7 +3,7 @@
 // Decides which way a note should go, and never overwrites an edit the user has not been asked about.
 import { comparableNote, comparableNotion, isNotionFile, parseNote, parseNotion, stripSignedQueries, type Block, type ImageKey, type ImageRef, type ParsedBody } from "../convert/blocks";
 import { alignBlocks, diffBlocks, mergeIntoNote, planNotionUpdate, visibleBlocks } from "../convert/merge";
-import type { NotionBody, NotionImageBlock, NotionPage, NotionPlace } from "../notion/client";
+import type { NotionBody, NotionError, NotionImageBlock, NotionPage, NotionPlace } from "../notion/client";
 
 export interface SyncedImage { path: string; modified: number; size: number; notionFile: string; }
 
@@ -70,6 +70,14 @@ export type SyncResult =
 
 export class SyncError extends Error {}
 
+/** The linked page can't be reached any more. Notes are never changed because of this. */
+export class PageGoneError extends SyncError {
+  constructor(readonly inTrash: boolean) {
+    super(inTrash ? "The Notion page is in Notion's trash. Your note has not been changed."
+      : "The Notion page can't be found. It was deleted, or your connection can no longer open it. Your note has not been changed.");
+  }
+}
+
 const PLACEHOLDER = "https://example.com/monomind-sync-for-notion/";
 /** Notion reports edit times to the minute, so a read this close to an edit may have missed a later one. */
 const EDIT_TIME_MARGIN = 120_000;
@@ -98,6 +106,40 @@ export class SyncEngine<Note> {
   /** Puts a note into Notion for the first time. */
   async create(note: Note, place: NotionPlace): Promise<SyncResult> {
     if (await this.notes.pageId(note)) throw new SyncError("This note is already linked to a Notion page.");
+    return this.createPage(note, place);
+  }
+
+  /** Makes a new page for a note whose page is gone, and links the note to the new one instead. */
+  async recreate(note: Note, place: NotionPlace): Promise<SyncResult> {
+    const pageId = await this.notes.pageId(note);
+    if (pageId && !await this.isGone(pageId)) throw new SyncError("The Notion page is available again, so no new page was created.");
+    return this.createPage(note, place);
+  }
+
+  /** Throws `PageGoneError` if the note's page is gone. Changes nothing on either side. */
+  async checkPage(note: Note): Promise<void> {
+    const pageId = await this.notes.pageId(note);
+    if (pageId) await this.reachPage(pageId);
+  }
+
+  private async isGone(pageId: string): Promise<boolean> {
+    try { await this.reachPage(pageId); return false; } catch (error) {
+      if (error instanceof PageGoneError) return true;
+      throw error;
+    }
+  }
+
+  private async reachPage(pageId: string): Promise<NotionPage> {
+    let page: NotionPage;
+    try { page = await this.notion.getPage(pageId); } catch (error) {
+      if ((error as Partial<NotionError>).status === 404) throw new PageGoneError(false);
+      throw error;
+    }
+    if (page.inTrash) throw new PageGoneError(true);
+    return page;
+  }
+
+  private async createPage(note: Note, place: NotionPlace): Promise<SyncResult> {
     const content = await this.notes.read(note);
     const local = parseNote(content.body);
     const pictures = await this.uploadImages(note, local.blocks);
@@ -150,9 +192,12 @@ export class SyncEngine<Note> {
       direction = mode;
       if (direction === "push" && notionChanged) await this.notes.backup(page.title, "Notion", state.notionText);
       if (direction === "pull" && noteChanged) await this.notes.backup(content.title, "Obsidian", content.body);
-    } else if (mode === "auto") {
+    } else {
       const [source, target] = direction === "push" ? [content.body, state.notionText] : [state.notionText, content.body];
-      if (!source.trim() && target.trim()) return { kind: "ask", reason: "emptied", difference };
+      if (!source.trim() && target.trim()) {
+        if (!force) return { kind: "ask", reason: "emptied", difference };
+        await this.notes.backup(direction === "push" ? page.title : content.title, direction === "push" ? "Notion" : "Obsidian", target);
+      }
     }
 
     if (direction === "push") return { kind: "pushed", altered: await this.push(state, noteChanged || force) };
@@ -165,8 +210,7 @@ export class SyncEngine<Note> {
     if (!pageId) throw new SyncError("This note is not linked to a Notion page yet.");
     const others = this.notes.othersLinkedTo(pageId, note);
     if (others.length) throw new SyncError(`Another note is linked to the same Notion page: ${others[0]}. Unlink one of them first.`);
-    const page = await this.notion.getPage(pageId);
-    if (page.inTrash) throw new SyncError("The Notion page is in the trash. Restore it in Notion, or unlink this note.");
+    const page = await this.reachPage(pageId);
     const record = this.records.get(pageId);
     const content = await this.notes.read(note);
     const noteHash = await hash(comparableNote(content.body));
