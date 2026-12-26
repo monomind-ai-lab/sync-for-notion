@@ -12,7 +12,7 @@ function setup() {
   const pages = new Map();
   const uploads = new Map();
   const log = [];
-  const tidy = (text) => text.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").trim();
+  const tidy = (text) => text.replace(/\(c\)/g, "©").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").trim();
   const touch = (page) => { page.editedAt = new Date(Math.floor(clock / MINUTE) * MINUTE).toISOString(); };
   const sign = (text) => text.replace(/(amazonaws\.com\/[^\s)?]+)/g, `$1?sig=${++files}`);
   const imagesOf = (page) => [...page.text.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((m) => ({ id: m[1], url: m[1] }));
@@ -256,6 +256,34 @@ test("looking reports Notion's changes and leaves both sides alone", async () =>
   assert.equal((await w.engine.look(w.note)).reason, "both-changed");
   assert.equal(w.note.body, `${before.body}\nlocal\n`);
   assert.deepEqual(w.log, []);
+});
+
+test("text that Notion saves differently never shows up as a change", async () => {
+  const w = await linked("(c) Monomind\n\ntwo\n\nthree\n");
+  assert.match(w.page().text, /©/);
+  w.editNotion(w.note.page, { text: w.page().text.replace("two", "two more") });
+  const ask = await w.engine.sync(w.note, "pull");
+  assert.deepEqual([ask.difference.added, ask.difference.removed], [1, 1]);
+  await w.engine.sync(w.note, "pull", true);
+  assert.equal(w.note.body, "(c) Monomind\n\ntwo more\n\nthree\n");
+  w.note.body = w.note.body.replace("three", "four"); w.log.length = 0;
+  const pushed = await w.engine.sync(w.note, "push");
+  assert.deepEqual(pushed.altered, []); assert.match(w.page().text, /©[^]*two more[^]*four/);
+  w.editNotion(w.note.page, { text: w.page().text.replace("© Monomind", "© Someone") });
+  assert.equal((await w.engine.sync(w.note, "pull")).difference.removed, 1);
+});
+
+test("records from older versions learn what Notion saved differently", async () => {
+  for (const first of ["auto", "look"]) {
+    const w = await linked("(c) Monomind\n\ntwo\n");
+    const record = w.records.get(w.note.page);
+    delete record.settled;
+    w.later(10 * MINUTE);
+    if (first === "auto") await w.engine.sync(w.note, "auto"); else await w.engine.look(w.note);
+    assert.equal(w.records.get(w.note.page).settled.length, 1);
+    w.editNotion(w.note.page, { text: `${w.page().text}\n\nnew` });
+    assert.equal((await w.engine.look(w.note)).difference.removed, 0);
+  }
 });
 
 test("titles follow renames, and unusual Notion titles survive a push", async () => {

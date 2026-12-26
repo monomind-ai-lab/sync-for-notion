@@ -253,8 +253,12 @@ function codeToNotion(raw: string): string {
   return `${mark}${languageForNotion(language)}\n${code}\n${mark}`;
 }
 
-/** Keeps the note's own language name when code changes in Notion, which may not know that language. */
-export function keepLanguage(before: string, after: string): string {
+/** Keeps the note's own way of marking code when it changes in Notion, which may not know the language and has no indented code. */
+export function keepCodeStyle(before: string, after: string): string {
+  if (!/^[ \t]*(?:`{3}|~{3})/.test(before)) {
+    const { language, code } = readCode(after);
+    return language && language !== "txt" ? after : code.split("\n").map((line) => line ? `${/^\t/.test(before) ? "\t" : "    "}${line}` : "").join("\n");
+  }
   const [old, next] = [readCode(before).language, readCode(after).language];
   return old && languageForNotion(old) !== next && (sameLanguage(old) === sameLanguage(next) || (!next && languageForNotion(old) === "txt"))
     ? after.replace(/^(`{3,}|~{3,})[^\n]*/, `$1${old}`) : after;
@@ -391,9 +395,10 @@ function tagToObsidian(raw: string): string {
   const known = CALLOUTS.find((style) => style[1].replace(/\uFE0F/g, "") === icon.replace(/\uFE0F/g, "") && style[2] === color);
   const { blocks } = splitBlocks(box[2]);
   let title = "";
-  const bold = blocks[0]?.kind === "para" ? /^(?:<b>((?:(?!<\/?b>)[^\n])+)<\/b>|\*\*([^*\n]+)\*\*)$/.exec(blocks[0].raw.trim()) : null;
-  if (bold) {
-    title = inlineToObsidian(bold[1] ?? bold[2]);
+  // A title with several styles comes back in pieces, so it is recognised after they are joined.
+  const first = blocks[0]?.kind === "para" ? inlineToObsidian(blocks[0].raw.trim()) : "";
+  if (/^\*\*[^\n]+\*\*$/.test(first) && !first.slice(2, -2).includes("**")) {
+    title = first.slice(2, -2);
     blocks.shift();
   }
   const type = known ? known[0] : icon ? `note|${icon}${color ? ` ${color}` : ""}` : "note";

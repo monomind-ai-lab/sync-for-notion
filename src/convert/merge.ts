@@ -1,45 +1,12 @@
 // Monomind Sync for Notion. Copyright (C) 2026 Monomind. Additional terms under GPL section 7(b) are in NOTICE.
 // SPDX-License-Identifier: GPL-3.0-only
 // Applies one side's edits to the other, touching only the blocks that differ.
-import { defaultGap, keepLanguage, type Block, type ParsedBody } from "./blocks";
+import { alignBlocks } from "./align";
+import { defaultGap, type Block, type ParsedBody } from "./blocks";
+import { keepStyle, pairEdited } from "./restyle";
 import type { BlockKind } from "./split";
 
 export interface BlockDiff { onlyLeft: Block[]; onlyRight: Block[]; }
-
-/** Pairs equal blocks in order (longest common subsequence). Returns right index for each left block, or -1. */
-export function alignBlocks(left: Array<{ key: string }>, right: Array<{ key: string }>): number[] {
-  const pairs = new Array<number>(left.length).fill(-1);
-  let start = 0;
-  while (start < left.length && start < right.length && left[start].key === right[start].key) { pairs[start] = start; start += 1; }
-  let endLeft = left.length;
-  let endRight = right.length;
-  while (endLeft > start && endRight > start && left[endLeft - 1].key === right[endRight - 1].key) {
-    endLeft -= 1; endRight -= 1;
-    pairs[endLeft] = endRight;
-  }
-  const rows = endLeft - start;
-  const columns = endRight - start;
-  if (!rows || !columns) return pairs;
-  // Two very large rewrites are treated as a full replacement rather than spending seconds comparing them.
-  if (rows * columns > 16_000_000) return pairs;
-  const stride = columns + 1;
-  const table = new Uint32Array((rows + 1) * stride);
-  for (let i = rows - 1; i >= 0; i -= 1) {
-    for (let j = columns - 1; j >= 0; j -= 1) {
-      table[i * stride + j] = left[start + i].key === right[start + j].key
-        ? table[(i + 1) * stride + j + 1] + 1
-        : Math.max(table[(i + 1) * stride + j], table[i * stride + j + 1]);
-    }
-  }
-  let i = 0;
-  let j = 0;
-  while (i < rows && j < columns) {
-    if (left[start + i].key === right[start + j].key) { pairs[start + i] = start + j; i += 1; j += 1; }
-    else if (table[(i + 1) * stride + j] >= table[i * stride + j + 1]) i += 1;
-    else j += 1;
-  }
-  return pairs;
-}
 
 export function diffBlocks(left: Block[], right: Block[]): BlockDiff {
   const pairs = alignBlocks(left, right);
@@ -54,6 +21,7 @@ export const visibleBlocks = (body: ParsedBody): Block[] => body.blocks.filter((
 export function mergeIntoNote(note: ParsedBody, notion: ParsedBody, imageText: (block: Block) => string): string {
   const remote = visibleBlocks(notion);
   const pairs = alignBlocks(remote, note.blocks);
+  const edited = pairEdited(remote, note.blocks, pairs);
   const spaces = note.blocks.map((block) => block.kind === "list" ? /^( +)/.exec(block.raw)?.[1].length ?? 0 : 0).filter((size) => size > 0);
   const indentUnit = spaces.length ? " ".repeat(Math.max(2, Math.min(...spaces))) : "\t";
   let output = "";
@@ -73,14 +41,12 @@ export function mergeIntoNote(note: ParsedBody, notion: ParsedBody, imageText: (
   remote.forEach((block, index) => {
     const at = pairs[index];
     addComments(at >= 0 ? at : previousNote >= -1 && note.blocks[previousNote + 1]?.kind === "comment" ? Math.min(previousNote + 2, nextKept(index)) : 0);
-    // A block edited in place sits between the same neighbours, so its spacing can stay as it was.
-    const replaces = at < 0 && previousNote >= -1 && previousNote + 1 < note.blocks.length && note.blocks[previousNote + 1].kind === block.kind &&
-      !pairs.includes(previousNote + 1) ? previousNote + 1 : -1;
+    // A block edited in place keeps the note's way of writing it, and its spacing if it still follows the same block.
+    const replaces = at < 0 ? edited[index] : -1;
     const source = at >= 0 ? at : replaces;
     const text = at >= 0 ? note.blocks[at].raw
-      : replaces >= 0 && block.kind === "code" ? keepLanguage(note.blocks[replaces].raw, block.converted)
       : block.image ? imageText(block)
-      : block.kind === "list" ? block.converted.replace(/^\t+/gm, (tabs) => indentUnit.repeat(tabs.length)) : block.converted;
+      : keepStyle(replaces >= 0 ? note.blocks[replaces] : null, block.kind === "list" ? block.converted.replace(/^\t+/gm, (tabs) => indentUnit.repeat(tabs.length)) : block.converted);
     const gap = source >= 0 && source === previousNote + 1 ? note.blocks[source].gap : previousKind ? defaultGap(previousKind, block.kind) : note.blocks[0]?.gap ?? "";
     output += gap + text;
     previousNote = source >= 0 ? source : -2;

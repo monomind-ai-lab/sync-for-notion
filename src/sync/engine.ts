@@ -3,7 +3,9 @@
 // Decides which way a note should go, and never overwrites an edit the user has not been asked about.
 import { comparableNote, comparableNotion, isNotionFile, parseNote, parseNotion, stripSignedQueries, type Block, type ImageKey, type ImageRef, type ParsedBody } from "../convert/blocks";
 import { diffText, type TextDiff } from "../convert/diff";
-import { alignBlocks, diffBlocks, mergeIntoNote, planNotionUpdate, visibleBlocks } from "../convert/merge";
+import { alignBlocks } from "../convert/align";
+import { diffBlocks, mergeIntoNote, planNotionUpdate, visibleBlocks } from "../convert/merge";
+import { applySettled, findSettled, type SettledRun } from "../convert/settled";
 import type { NotionBody, NotionError, NotionImageBlock, NotionPage, NotionPlace } from "../notion/client";
 
 export interface SyncedImage { path: string; modified: number; size: number; notionFile: string; }
@@ -20,6 +22,8 @@ export interface SyncRecord {
   checkedAt: number;
   syncedAt: number;
   images: SyncedImage[];
+  /** Blocks that Notion holds differently from the note. Missing in records from before version 0.5.3. */
+  settled?: SettledRun[];
 }
 
 export interface NoteContent { title: string; body: string; }
@@ -133,11 +137,12 @@ export class SyncEngine<Note> {
     if (!pageId) return null;
     const latest = await this.reachPage(pageId);
     const record = this.records.get(pageId);
-    if (!record || (!this.isStale(record, latest) && latest.title === record.notionTitle)) return null;
+    if (!record || (record.settled && !this.isStale(record, latest) && latest.title === record.notionTitle)) return null;
     const state = await this.inspect(note, false);
     if (state === "unchanged") return null;
     if (state.notionHash === record.notionHash && state.page.title === record.notionTitle) {
-      await this.records.save({ ...record, notionEditedAt: state.page.editedAt, checkedAt: this.now() });
+      if (state.noteHash === record.noteHash) await this.rememberState(state);
+      else await this.records.save({ ...record, notionEditedAt: state.page.editedAt, checkedAt: this.now() });
       return null;
     }
     const difference = describeDifference(state);
@@ -173,7 +178,7 @@ export class SyncEngine<Note> {
     await this.notes.link(note, page.id);
     await this.attachImages(page.id, pictures.uploads);
     const body = await this.readBody(page.id);
-    await this.remember(page.id, content, { ...page, title: page.title || content.title, editedAt: "" }, body, this.pairImages(note, local, body));
+    await this.remember(note, page.id, content, { ...page, title: page.title || content.title, editedAt: "" }, body, this.pairImages(note, local, body));
     return { kind: "created", altered: alteredBlocks(local, body) };
   }
 
@@ -190,7 +195,7 @@ export class SyncEngine<Note> {
     const sameTitle = record ? content.title === record.noteTitle && page.title === record.notionTitle : content.title === page.title;
 
     if (sameBody && (sameTitle || (record && content.title === page.title))) {
-      if (noteChanged || notionChanged || (record && this.isStale(record, page))) await this.rememberState(state);
+      if (noteChanged || notionChanged || !record?.settled || this.isStale(record, page)) await this.rememberState(state);
       return { kind: "unchanged" };
     }
 
@@ -208,7 +213,7 @@ export class SyncEngine<Note> {
       if (mode !== "push") direction = "pull";
     } else if (!noteChanged && !notionChanged) {
       // Both match the last sync, yet differ in a way that cannot be carried over. Nothing to do.
-      if (this.isStale(record, page)) await this.rememberState(state);
+      if (!record.settled || this.isStale(record, page)) await this.rememberState(state);
       return { kind: "unchanged" };
     }
 
@@ -247,15 +252,16 @@ export class SyncEngine<Note> {
     const record = this.records.get(pageId);
     const content = await this.notes.read(note);
     const noteHash = await hash(comparableNote(content.body));
-    if (quick && record && noteHash === record.noteHash && content.title === record.noteTitle && page.title === record.notionTitle && !this.isStale(record, page)) {
+    if (quick && record?.settled && noteHash === record.noteHash && content.title === record.noteTitle && page.title === record.notionTitle && !this.isStale(record, page)) {
       return "unchanged";
     }
     const notionText = await this.readBody(pageId);
+    const sides = applySettled(parseNote(content.body, this.imageKey(note, record)), parseNotion(notionText), record?.settled ?? []);
     return {
       note, pageId, page, content, notionText, record, noteHash,
       notionHash: await hash(comparableNotion(notionText)),
-      local: parseNote(content.body, this.imageKey(note, record)),
-      remote: parseNotion(notionText)
+      local: sides.note,
+      remote: sides.notion
     };
   }
 
@@ -298,8 +304,8 @@ export class SyncEngine<Note> {
     }
     if (!after || !after.complete || pictures.uploads.size || plan.removedImages.length) after = { markdown: await this.readBody(pageId), complete: true };
     // The edit time is left blank on purpose: the next check then reads the page once more and catches edits made during this push.
-    await this.remember(pageId, content, { ...state.page, editedAt: "" }, after.markdown, this.pairImages(note, state.local, after.markdown));
-    return alteredBlocks(state.local, after.markdown);
+    await this.remember(note, pageId, content, { ...state.page, editedAt: "" }, after.markdown, this.pairImages(note, state.local, after.markdown));
+    return alteredBlocks(state.local, after.markdown, state.local.blocks.filter((_block, index) => kept.has(index)));
   }
 
   private async pull(state: State<Note>, updateTitle: boolean): Promise<void> {
@@ -326,12 +332,12 @@ export class SyncEngine<Note> {
     const used = parseNote(next).blocks.flatMap((block) => block.image?.local ? [this.notes.findImage(note, block.image.target)?.path] : []);
     const known = [...images, ...(record?.images ?? [])].filter((image, index, all) =>
       used.includes(image.path) && all.findIndex((other) => other.path === image.path) === index);
-    await this.remember(pageId, { title, body: next }, page, state.notionText, known);
+    await this.remember(note, pageId, { title, body: next }, page, state.notionText, known);
   }
 
   // ---------------------------------------------------------------- Images
 
-  private imageKey(note: Note, record: SyncRecord | null): ImageKey {
+  private imageKey(note: Note, record: Pick<SyncRecord, "images"> | null): ImageKey {
     return (image: ImageRef) => {
       if (!image.local) return stripSignedQueries(image.target);
       const file = this.notes.findImage(note, image.target);
@@ -387,11 +393,12 @@ export class SyncEngine<Note> {
 
   private async rememberState(state: State<Note>): Promise<void> {
     const paired = this.pairImages(state.note, state.local, state.notionText);
-    await this.remember(state.pageId, state.content, state.page, state.notionText, paired.length ? paired : state.record?.images ?? []);
+    await this.remember(state.note, state.pageId, state.content, state.page, state.notionText, paired.length ? paired : state.record?.images ?? []);
   }
 
-  private async remember(pageId: string, content: NoteContent, page: NotionPage, notionText: string, images: SyncedImage[]): Promise<void> {
+  private async remember(note: Note, pageId: string, content: NoteContent, page: NotionPage, notionText: string, images: SyncedImage[]): Promise<void> {
     const time = this.now();
+    const imageKey = this.imageKey(note, { images });
     await this.records.save({
       pageId,
       noteHash: await hash(comparableNote(content.body)),
@@ -401,7 +408,8 @@ export class SyncEngine<Note> {
       notionEditedAt: page.editedAt,
       checkedAt: time,
       syncedAt: time,
-      images
+      images,
+      settled: findSettled(parseNote(content.body, imageKey), parseNotion(notionText))
     });
   }
 }
@@ -416,8 +424,8 @@ function sameBlocks(local: ParsedBody, remote: ParsedBody): boolean {
 }
 
 /** Images are compared by position elsewhere, since their address changes on upload. */
-function alteredBlocks(sent: ParsedBody, received: string): string[] {
-  return diffBlocks(visibleBlocks(sent), parseNotion(received).blocks).onlyLeft.filter((block) => !block.image).map((block) => block.raw);
+function alteredBlocks(note: ParsedBody, received: string, notSent: Block[] = []): string[] {
+  return diffBlocks(visibleBlocks(note), parseNotion(received).blocks).onlyLeft.filter((block) => !block.image && !notSent.includes(block)).map((block) => block.raw);
 }
 
 function describeDifference<Note>(state: State<Note>): Difference {
