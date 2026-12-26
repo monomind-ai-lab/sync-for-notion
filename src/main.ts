@@ -21,6 +21,8 @@ const ASK_STATUS: Record<Ask["reason"], string> = {
   "first-link": "The note and page are different",
   "incoming": "Changed in Notion"
 };
+/** Questions that are answered once Notion no longer holds anything new. */
+const NOTION_ASKS: Array<Ask["reason"]> = ["incoming", "both-changed", "notion-newer"];
 const ASK_MESSAGE: Record<Ask["reason"], string> = {
   "both-changed": "This note and its Notion page were both edited since the last sync. Choose which version to keep.",
   "notion-newer": "The Notion page was edited since the last sync. Pushing now would replace those edits.",
@@ -204,9 +206,10 @@ export default class MonomindSyncPlugin extends Plugin {
     await this.queue.add(async () => {
       try {
         const ask = await this.engine.look(note);
-        const { kind } = this.statusOf(note);
+        const status = this.statusOf(note);
+        const isSettled = status.kind === "gone" || (status.kind === "ask" && NOTION_ASKS.some((reason) => ASK_STATUS[reason] === status.text));
         if (ask) this.setStatus(note, { kind: "ask", text: ASK_STATUS[ask.reason], difference: ask.difference });
-        else if (kind === "gone" || kind === "ask") this.setStatus(note, { kind: "idle" });
+        else if (isSettled) this.setStatus(note, { kind: "idle" });
         if (asked) new Notice("The Notion page is there.");
       } catch (error) {
         if (error instanceof PageGoneError) this.setStatus(note, { kind: "gone", text: error.message, inTrash: error.inTrash });
