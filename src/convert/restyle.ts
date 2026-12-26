@@ -7,6 +7,7 @@ import { keepCodeStyle, parseNote, type Block } from "./blocks";
 /** Beyond these sizes the search would be noticeable, so the block is taken as Notion wrote it. */
 const MAX_CHANGES = 300;
 const MAX_TRIES = 1500;
+const MAX_CHARACTERS_READ = 150_000;
 const MAX_COMPARISONS = 40_000;
 const PAIR_REACH = 6;
 
@@ -48,13 +49,15 @@ function restyle(note: string, notion: string): string {
   const parts = changesBetween(note, notion);
   const open = parts.flatMap((part, index) => typeof part === "string" ? [] : [index]);
   if (open.length > MAX_CHANGES) return notion;
+  const isPlain = !/[<`]|\[!/.test(note + notion);
+  const canKeep = open.filter((index) => !isPlain || !changesWords(parts[index] as Change));
   const kept = new Set<number>();
   const write = (extra: number[]): string => parts.map((part, index) =>
     typeof part === "string" ? part : kept.has(index) || extra.includes(index) ? part.note : part.notion).join("");
-  let tries = 0;
+  let tries = Math.min(MAX_TRIES, Math.ceil(MAX_CHARACTERS_READ / notion.length));
   const keep = (group: number[]): boolean => {
-    if (tries >= MAX_TRIES) return false;
-    tries += 1;
+    if (tries <= 0) return false;
+    tries -= 1;
     if (meaning(write(group)) !== goal) return false;
     for (const index of group) kept.add(index);
     return true;
@@ -65,16 +68,20 @@ function restyle(note: string, notion: string): string {
     search(group.slice(0, middle));
     search(group.slice(middle));
   };
-  search(open);
+  search(canKeep);
   // Marks come in pairs, and changing only one of the two would change the meaning.
-  open.forEach((index, at) => {
-    for (const other of open.slice(at + 1, at + 1 + PAIR_REACH)) {
+  const marks = canKeep.filter((index) => !kept.has(index) && !/[\p{L}\p{N}]/u.test((parts[index] as Change).note + (parts[index] as Change).notion));
+  marks.forEach((index, at) => {
+    for (const other of marks.slice(at + 1, at + 1 + PAIR_REACH)) {
       if (kept.has(index)) return;
       if (!kept.has(other)) keep([index, other]);
     }
   });
   return write([]);
 }
+
+/** Plain words that were added or replaced are what the edit was about, so there is no point in trying the old ones. */
+const changesWords = ({ note, notion }: Change): boolean => /[\p{L}\p{N}]/u.test(notion) && note.toLowerCase() !== notion.toLowerCase();
 
 /** Text both share, in turn with the places where they differ. */
 function changesBetween(note: string, notion: string): Array<string | Change> {

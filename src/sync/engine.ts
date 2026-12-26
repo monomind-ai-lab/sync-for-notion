@@ -22,7 +22,7 @@ export interface SyncRecord {
   checkedAt: number;
   syncedAt: number;
   images: SyncedImage[];
-  /** Blocks that Notion holds differently from the note. Missing in records from before version 0.5.2. */
+  /** Blocks that Notion holds differently from the note. Missing in records from before version 0.5.3. */
   settled?: SettledRun[];
 }
 

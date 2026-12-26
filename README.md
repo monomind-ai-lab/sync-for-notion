@@ -1,3 +1,5 @@
+![Monomind Sync for Notion: one note, two workspaces](docs/cover.png)
+
 # Monomind Sync for Notion
 
 Sync single Obsidian notes with Notion pages, when you want to. Push a note to Notion, pull it back, or keep the two in sync. Nothing happens to a note until you choose it, and there is no vault-wide sync.
