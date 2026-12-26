@@ -1,0 +1,67 @@
+name: Release
+
+# Builds the plugin on GitHub, attests the files, and publishes them as a release.
+# Start it by pushing a tag that equals the version in manifest.json, such as 0.5.5 without a "v",
+# or with "Run workflow" on the main branch, which takes the version from manifest.json and creates the tag.
+on:
+  push:
+    tags: ["*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.24.0
+          package-manager-cache: false
+
+      - name: Check the version
+        id: version
+        run: |
+          version=$(node -p 'require("./manifest.json").version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but manifest.json says $version. Obsidian needs them to be the same."
+            exit 1
+          fi
+          if [ "$(node -p 'require("./package.json").version')" != "$version" ]; then
+            echo "::error::package.json and manifest.json have different versions."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The lockfile fixes the esbuild version, so main.js comes out the same everywhere.
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+      - name: Attest the files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+
+      # Published releases can't be changed, so gh uploads every file to a draft first and then publishes it.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release create "$VERSION" main.js manifest.json styles.css --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes

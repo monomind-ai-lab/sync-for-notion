@@ -111,12 +111,17 @@
 .monomind-sync-for-notion-problem { color: var(--text-error); }
 .monomind-sync-for-notion-good { color: var(--text-success); }
 
+.monomind-sync-for-notion-wide > :not(.monomind-sync-for-notion-block) { display: none; }
+.monomind-sync-for-notion-block { flex: 1 1 100%; min-width: 0; }
+.monomind-sync-for-notion-block > p,
+.monomind-sync-for-notion-block > ul { margin-block: 0; }
+
 .monomind-sync-for-notion-guide {
-  margin: 0 0 var(--size-4-4);
-  padding: 0 var(--size-4-4);
   font-size: var(--font-ui-small);
   line-height: var(--line-height-normal);
 }
+
+.monomind-sync-for-notion-guide > :last-child { margin-bottom: 0; }
 
 .monomind-sync-for-notion-guide summary {
   color: var(--text-accent);
