@@ -6,7 +6,7 @@ import { AutoSync, JobQueue } from "./sync/auto";
 import { PageGoneError, SyncEngine, SyncError, type RecordStore, type SyncMode, type SyncRecord, type SyncResult } from "./sync/engine";
 import { plainId, titleToFileName, VaultNotes } from "./sync/vault";
 import { SyncBar, type NoteStatus } from "./ui/bar";
-import { CompareDialog, PageLinkDialog } from "./ui/dialogs";
+import { ChangesDialog, CompareDialog, PageLinkDialog, type PastChange } from "./ui/dialogs";
 import { explain } from "./ui/errors";
 import { PlacePicker } from "./ui/places";
 import { DEFAULT_SETTINGS, PageSyncSettingTab, type PluginSettings } from "./ui/settings";
@@ -18,16 +18,22 @@ const ASK_STATUS: Record<Ask["reason"], string> = {
   "notion-newer": "Notion has newer changes",
   "note-newer": "This note has newer changes",
   "emptied": "One side is now empty",
-  "first-link": "The note and page are different"
+  "first-link": "The note and page are different",
+  "incoming": "Changed in Notion"
 };
+/** Questions that are answered once Notion no longer holds anything new. */
+const NOTION_ASKS: Array<Ask["reason"]> = ["incoming", "both-changed", "notion-newer"];
 const ASK_MESSAGE: Record<Ask["reason"], string> = {
   "both-changed": "This note and its Notion page were both edited since the last sync. Choose which version to keep.",
   "notion-newer": "The Notion page was edited since the last sync. Pushing now would replace those edits.",
   "note-newer": "This note was edited since the last sync. Pulling now would replace those edits.",
   "emptied": "One side has been emptied since the last sync. Choose which version to keep.",
-  "first-link": "This note and the Notion page have different content. Choose which one to start from."
+  "first-link": "This note and the Notion page have different content. Choose which one to start from.",
+  "incoming": "The Notion page was edited since the last sync. This is what would change in your note. Sending your version instead undoes these edits in Notion, for everyone who uses the page."
 };
 
+/** How many automatic changes per note stay available to look at. */
+const CHANGES_KEPT = 20;
 const CONNECT_FIRST = "Connect Notion first. The steps are in the settings for Monomind Sync for Notion.";
 
 export default class MonomindSyncPlugin extends Plugin {
@@ -39,6 +45,8 @@ export default class MonomindSyncPlugin extends Plugin {
   private bar!: SyncBar;
   private readonly queue = new JobQueue();
   private readonly statuses = new WeakMap<TFile, NoteStatus>();
+  private readonly changes = new WeakMap<TFile, PastChange[]>();
+  private readonly looking = new WeakSet<TFile>();
   private checkTimer: number | null = null;
 
   async onload(): Promise<void> {
@@ -49,7 +57,7 @@ export default class MonomindSyncPlugin extends Plugin {
       get: (pageId) => this.settings.records[plainId(pageId)] ?? null,
       save: async (record: SyncRecord) => { this.settings.records[plainId(record.pageId)] = record; await this.saveSettings(); }
     };
-    this.engine = new SyncEngine(this.notes, this.client, records);
+    this.engine = new SyncEngine(this.notes, this.client, records, () => this.settings.askBefore);
     this.auto = new AutoSync<TFile>({
       notes: () => this.notes.keptSynced(),
       isKept: (note) => this.notes.isKeptSynced(note),
@@ -116,7 +124,7 @@ export default class MonomindSyncPlugin extends Plugin {
     this.checkTimer = window.setInterval(() => this.checkNow(), Math.max(30, this.settings.checkSeconds) * 1000);
   }
 
-  /** Syncs the notes that are kept synced. For other linked notes on screen, only checks that the page still exists. */
+  /** Syncs the notes that are kept synced. For other linked notes on screen, only looks what changed. */
   private checkNow(): void {
     void this.auto.checkAll();
     const open = new Set(this.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view instanceof MarkdownView && leaf.view.containerEl.isShown() ? leaf.view.file : null));
@@ -189,18 +197,26 @@ export default class MonomindSyncPlugin extends Plugin {
     if (this.notes.isKeptSynced(note) && this.statusOf(note).kind === "idle") await this.run(note, "auto");
   }
 
-  /** Shows on the note whether its page is still there, without syncing anything. */
+  /** Shows on the note whether its page changed or is gone, without syncing anything. */
   private async lookFor(note: TFile, asked = false): Promise<void> {
     if (!this.notes.linkedPage(note) || !this.hasToken()) return;
+    // Checks would pile up behind each other when Notion answers slowly.
+    if (this.looking.has(note) && !asked) return;
+    this.looking.add(note);
     await this.queue.add(async () => {
       try {
-        await this.engine.checkPage(note);
-        if (this.statusOf(note).kind === "gone") this.setStatus(note, { kind: "idle" });
+        const ask = await this.engine.look(note);
+        const status = this.statusOf(note);
+        const isSettled = status.kind === "gone" || (status.kind === "ask" && NOTION_ASKS.some((reason) => ASK_STATUS[reason] === status.text));
+        if (ask) this.setStatus(note, { kind: "ask", text: ASK_STATUS[ask.reason], difference: ask.difference });
+        else if (isSettled) this.setStatus(note, { kind: "idle" });
         if (asked) new Notice("The Notion page is there.");
       } catch (error) {
         if (error instanceof PageGoneError) this.setStatus(note, { kind: "gone", text: error.message, inTrash: error.inTrash });
         // Being offline is not worth reporting when the user didn't ask for anything.
         if (asked) new Notice(explain(error));
+      } finally {
+        this.looking.delete(note);
       }
     });
   }
@@ -214,7 +230,16 @@ export default class MonomindSyncPlugin extends Plugin {
   async pull(note: TFile): Promise<void> { await this.run(note, "pull"); }
 
   /** Looks again before showing the comparison, since either side may have moved on. */
-  async review(note: TFile): Promise<void> { await this.run(note, "review"); }
+  async review(note: TFile): Promise<void> { await this.run(note, this.notes.isKeptSynced(note) ? "review" : "pull"); }
+
+  /** What automatic syncs brought in from Notion since Obsidian started. */
+  changesOf(note: TFile): PastChange[] { return this.changes.get(note) ?? []; }
+
+  showChanges(note: TFile): void {
+    new ChangesDialog(this.app, this.changesOf(note)).open();
+    this.changes.delete(note);
+    this.refreshBars();
+  }
 
   async setKeepSynced(note: TFile, keep: boolean): Promise<void> {
     await this.notes.setKeepSynced(note, keep);
@@ -311,7 +336,7 @@ export default class MonomindSyncPlugin extends Plugin {
    * "review" syncs like "auto" but shows the comparison straight away when a choice is needed.
    * As part of a batch, results are left on the note for later. Returns whether the note is now in sync.
    */
-  private async run(note: TFile, action: SyncMode | "create" | "recreate" | "review", force = false, place: NotionPlace | null = null, batch = false): Promise<boolean> {
+  private async run(note: TFile, action: SyncMode | "create" | "recreate" | "review", force = false, place: NotionPlace | null = null, batch = false, seen = ""): Promise<boolean> {
     const automatic = action === "auto";
     return this.queue.add(async () => {
       if (automatic && !this.notes.isKeptSynced(note)) return true;
@@ -321,9 +346,13 @@ export default class MonomindSyncPlugin extends Plugin {
       try {
         const result = action === "create" && place ? await this.engine.create(note, place)
           : action === "recreate" && place ? await this.engine.recreate(note, place)
-          : await this.engine.sync(note, action === "push" || action === "pull" ? action : "auto", force);
+          : await this.engine.sync(note, action === "push" || action === "pull" ? action : "auto", force, seen);
         if (oldPage) { delete this.settings.records[plainId(oldPage)]; await this.saveSettings(); }
         if (result.kind !== "ask") {
+          const { difference } = result;
+          if (result.kind === "pulled" && action !== "pull" && difference && (difference.lines.length || difference.titles)) {
+            this.changes.set(note, [...this.changesOf(note), { time: Date.now(), difference }].slice(-CHANGES_KEPT));
+          }
           this.setStatus(note, { kind: "idle" });
           if (result.altered?.length) {
             const first = result.altered[0].split("\n")[0].slice(0, 80);
@@ -332,10 +361,10 @@ export default class MonomindSyncPlugin extends Plugin {
           return true;
         }
         const text = ASK_STATUS[result.reason];
-        this.setStatus(note, { kind: "ask", text });
+        this.setStatus(note, { kind: "ask", text, difference: result.difference });
         if (batch) return false;
         if (!automatic) this.compare(note, result);
-        else if (before.kind !== "ask" || before.text !== text) new Notice(`${note.basename}: ${text.toLowerCase()}. Open the note to choose a version.`);
+        else if (before.kind !== "ask" || before.text !== text) new Notice(`${note.basename}: ${text.toLowerCase()}. Open the note to review it.`);
         return false;
       } catch (error) {
         const text = explain(error);
@@ -348,11 +377,15 @@ export default class MonomindSyncPlugin extends Plugin {
   }
 
   private compare(note: TFile, ask: Ask): void {
+    const incoming = ask.reason === "incoming";
     new CompareDialog(this.app, {
       title: ASK_STATUS[ask.reason],
       message: ASK_MESSAGE[ask.reason],
+      legend: incoming ? ["Removed from your note", "Added to your note"] : ["Only in your note", "Only in Notion"],
       difference: ask.difference,
-      choose: (keep) => void this.run(note, keep === "note" ? "push" : "pull", true)
+      keepNote: incoming ? "Send my version to Notion" : "Keep Obsidian version",
+      keepNotion: incoming ? "Update my note" : "Keep Notion version",
+      choose: (keep) => void this.run(note, keep === "note" ? "push" : "pull", true, null, false, ask.difference.notionHash)
     }).open();
   }
 }

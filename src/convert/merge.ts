@@ -7,7 +7,7 @@ import type { BlockKind } from "./split";
 export interface BlockDiff { onlyLeft: Block[]; onlyRight: Block[]; }
 
 /** Pairs equal blocks in order (longest common subsequence). Returns right index for each left block, or -1. */
-export function alignBlocks(left: Block[], right: Block[]): number[] {
+export function alignBlocks(left: Array<{ key: string }>, right: Array<{ key: string }>): number[] {
   const pairs = new Array<number>(left.length).fill(-1);
   let start = 0;
   while (start < left.length && start < right.length && left[start].key === right[start].key) { pairs[start] = start; start += 1; }

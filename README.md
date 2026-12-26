@@ -9,8 +9,8 @@ Made by **Monomind**. Free and open source.
 A small bar at the top of each note has the controls:
 
 - **Push** sends the note to its Notion page. The first push creates the page.
-- **Pull** brings the Notion page into the note.
-- **Keep synced** watches this one note and its page, and carries later edits both ways while Obsidian is open.
+- **Pull** shows what changed in Notion, with plus and minus lines, and brings it into the note once you agree.
+- **Keep synced** watches this one note and its page, and carries later edits both ways while Obsidian is open. If text was removed or replaced in Notion, the bar shows how many lines, and your note stays as it is until you accept. You can change when it asks in the settings.
 - **Link to page** connects a note to a page you already have. The command **Pull a Notion page into a new note** starts from the Notion side.
 
 You can also right-click any note in the file explorer to push, pull or link it. To push several notes at once, select them first and right-click the selection.
@@ -64,7 +64,7 @@ Some things only exist on one side:
 
 ## Network use and privacy
 
-The plugin talks to Notion's servers (`api.notion.com`, and the file addresses Notion gives out for images) to read and write the pages you link, and to check that the page of a note you have open still exists. It has no servers of its own, no telemetry and no ads. Your token is kept in Obsidian's secret storage, not in your vault.
+The plugin talks to Notion's servers (`api.notion.com`, and the file addresses Notion gives out for images) to read and write the pages you link, and to check whether the page of a note you have open was changed or deleted. It has no servers of its own, no telemetry and no ads. Your token is kept in Obsidian's secret storage, not in your vault.
 
 Notion's own terms apply to what you store there. This project is not affiliated with Notion or Obsidian.
 

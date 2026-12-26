@@ -1,41 +1,82 @@
 // Monomind Sync for Notion. Copyright (C) 2026 Monomind. Additional terms under GPL section 7(b) are in NOTICE.
 // SPDX-License-Identifier: GPL-3.0-only
 import { Modal, Setting, type App } from "obsidian";
+import type { DiffLine } from "../convert/diff";
 import { parsePageId } from "../notion/client";
 import type { Difference } from "../sync/engine";
 
-const SHOWN = 6;
+/** Longer comparisons would slow Obsidian down, and nobody reads them in a dialog. */
+const LINES_SHOWN = 400;
 
+/** Shows what differs, and asks which version to keep. */
 export class CompareDialog extends Modal {
-  constructor(app: App, private readonly options: { title: string; message: string; difference: Difference; choose: (keep: "note" | "notion") => void }) {
+  constructor(app: App, private readonly options: {
+    title: string; message: string; legend: [removed: string, added: string]; difference: Difference;
+    keepNote: string; keepNotion: string; choose: (keep: "note" | "notion") => void;
+  }) {
     super(app);
   }
 
   onOpen(): void {
-    const { title, message, difference, choose } = this.options;
+    const { title, message, legend, difference, keepNote, keepNotion, choose } = this.options;
     this.setTitle(title);
     this.modalEl.addClass("monomind-sync-for-notion-compare");
     this.contentEl.createEl("p", { text: message });
-    const columns = this.contentEl.createDiv({ cls: "monomind-sync-for-notion-columns" });
-    this.column(columns, "Only in Obsidian", difference.noteTitle, difference.inNote, difference.noteTitle !== difference.notionTitle);
-    this.column(columns, "Only in Notion", difference.notionTitle, difference.inNotion, difference.noteTitle !== difference.notionTitle);
-    this.contentEl.createEl("p", { cls: "setting-item-description", text: "A copy of the version you replace is saved in the plugin's backups folder." });
+    showDifference(this.contentEl, difference, legend);
+    this.contentEl.createEl("p", { cls: "setting-item-description", text: "If text would be lost, a copy of the version you replace is saved in the plugin's backups folder." });
     new Setting(this.contentEl)
-      .addButton((button) => button.setButtonText("Cancel").onClick(() => this.close()))
-      .addButton((button) => button.setButtonText("Keep Notion version").onClick(() => { this.close(); choose("notion"); }))
-      .addButton((button) => button.setButtonText("Keep Obsidian version").onClick(() => { this.close(); choose("note"); }));
-  }
-
-  private column(parent: HTMLElement, heading: string, title: string, parts: string[], showTitle: boolean): void {
-    const column = parent.createDiv({ cls: "monomind-sync-for-notion-column" });
-    column.createDiv({ text: heading, cls: "monomind-sync-for-notion-column-title" });
-    if (showTitle) column.createDiv({ text: `Title: ${title}`, cls: "monomind-sync-for-notion-part" });
-    for (const part of parts.slice(0, SHOWN)) column.createDiv({ text: part.length > 400 ? `${part.slice(0, 400)}…` : part, cls: "monomind-sync-for-notion-part" });
-    if (parts.length > SHOWN) column.createDiv({ text: `And ${parts.length - SHOWN} more`, cls: "setting-item-description" });
-    if (!parts.length && !showTitle) column.createDiv({ text: "Nothing extra", cls: "setting-item-description" });
+      .addButton((button) => button.setButtonText("Not now").onClick(() => this.close()))
+      .addButton((button) => button.setButtonText(keepNote).onClick(() => { this.close(); choose("note"); }))
+      .addButton((button) => button.setButtonText(keepNotion).onClick(() => { this.close(); choose("notion"); }));
   }
 
   onClose(): void { this.contentEl.empty(); }
+}
+
+export interface PastChange { time: number; difference: Difference; }
+
+/** Lists what automatic syncs already brought in from Notion. */
+export class ChangesDialog extends Modal {
+  constructor(app: App, private readonly changes: PastChange[]) { super(app); }
+
+  onOpen(): void {
+    this.setTitle("Changes from Notion");
+    this.modalEl.addClass("monomind-sync-for-notion-compare");
+    this.contentEl.createEl("p", { text: "Keep synced has already brought these changes into the note." });
+    for (const { time, difference } of [...this.changes].reverse()) {
+      this.contentEl.createDiv({ cls: "monomind-sync-for-notion-when", text: new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) });
+      showDifference(this.contentEl, difference, ["Removed", "Added"]);
+    }
+    new Setting(this.contentEl).addButton((button) => button.setButtonText("Close").onClick(() => this.close()));
+  }
+
+  onClose(): void { this.contentEl.empty(); }
+}
+
+export function showCounts(parent: HTMLElement, added: number, removed: number): void {
+  const counts = parent.createSpan({ cls: "monomind-sync-for-notion-counts", attr: { "aria-label": `${added} lines added, ${removed} lines removed` } });
+  counts.createSpan({ cls: "is-added", text: `+${added}` });
+  counts.createSpan({ cls: "is-removed", text: `\u2212${removed}` });
+}
+
+function showDifference(parent: HTMLElement, difference: Difference, [removed, added]: [string, string]): void {
+  const legend = parent.createDiv({ cls: "monomind-sync-for-notion-legend" });
+  legend.createSpan({ cls: "is-removed", text: `\u2212 ${removed}` });
+  legend.createSpan({ cls: "is-added", text: `+ ${added}` });
+  const box = parent.createDiv({ cls: "monomind-sync-for-notion-diff" });
+  const titles: DiffLine[] = difference.titles ? [
+    { kind: "removed", parts: [{ text: `Title: ${difference.titles.note}`, changed: false }] },
+    { kind: "added", parts: [{ text: `Title: ${difference.titles.notion}`, changed: false }] }
+  ] : [];
+  const lines = [...titles, ...difference.lines];
+  for (const line of lines.slice(0, LINES_SHOWN)) {
+    const row = box.createDiv({ cls: `monomind-sync-for-notion-line is-${line.kind}` });
+    row.createSpan({ cls: "monomind-sync-for-notion-sign", text: { same: "", added: "+", removed: "\u2212", gap: "⋯" }[line.kind] });
+    const text = row.createSpan({ cls: "monomind-sync-for-notion-words" });
+    for (const part of line.parts) if (part.changed) text.createEl("mark", { text: part.text }); else text.appendText(part.text);
+  }
+  if (lines.length > LINES_SHOWN) parent.createDiv({ cls: "setting-item-description", text: `And ${lines.length - LINES_SHOWN} more lines.` });
+  if (!lines.length) box.createDiv({ cls: "monomind-sync-for-notion-line", text: "The text is the same. Only the formatting differs." });
 }
 
 export class PageLinkDialog extends Modal {

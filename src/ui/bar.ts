@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { MarkdownView, Menu, setIcon, setTooltip, type TFile } from "obsidian";
 import type MonomindSyncPlugin from "../main";
+import type { Difference } from "../sync/engine";
+import { showCounts } from "./dialogs";
 
 export type NoteStatus =
   | { kind: "idle" }
   | { kind: "working"; text: string }
-  | { kind: "ask"; text: string }
+  | { kind: "ask"; text: string; difference: Difference }
   | { kind: "error"; text: string }
   /** The linked Notion page was deleted or can no longer be opened. */
   | { kind: "gone"; text: string; inTrash: boolean };
+
+const sum = (numbers: number[]): number => numbers.reduce((total, number) => total + number, 0);
 
 /** The strip of sync controls above a note. */
 export class SyncBar {
@@ -54,7 +58,8 @@ export class SyncBar {
     // Redrawing would drop keyboard focus, so skip it when nothing visible changed.
     const text = status.kind === "idle" ? plugin.describeSync(note) : status.text;
     const kept = plugin.notes.isKeptSynced(note);
-    const signature = JSON.stringify([note.path, linked, status.kind, text, kept, plugin.settings.defaultPlace?.title]);
+    const signature = JSON.stringify([note.path, linked, status.kind, text, kept, plugin.settings.defaultPlace?.title,
+      status.kind === "ask" ? [status.difference.added, status.difference.removed] : null, plugin.changesOf(note).map((change) => change.time)]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.empty();
@@ -65,11 +70,14 @@ export class SyncBar {
     label.createSpan({ text: status.kind === "gone" ? status.inTrash ? "Notion page is in the trash. Your note is safe." : "Notion page not found. Your note is safe." : text, cls: "monomind-sync-for-notion-text" });
     setTooltip(label, status.kind === "gone" ? `${text} Restore the page in Notion, create a new one, or unlink this note.` : text);
 
-    const button = (name: string, tip: string, action: () => void, primary = false): void => {
+    if (status.kind === "ask") showCounts(label, status.difference.added, status.difference.removed);
+
+    const button = (name: string, tip: string, action: () => void, primary = false): HTMLButtonElement => {
       const element = bar.createEl("button", { text: name, cls: primary ? "mod-cta" : "" });
       element.disabled = busy;
       setTooltip(element, tip);
       element.addEventListener("click", action);
+      return element;
     };
     if (!linked) {
       button("Push to Notion", plugin.settings.defaultPlace ? `Create a page in "${plugin.settings.defaultPlace.title || "Untitled"}"` : "Create a Notion page from this note. You choose where it goes.", () => void plugin.push(note));
@@ -84,7 +92,12 @@ export class SyncBar {
       button("Unlink", "Keep the note and stop connecting it to Notion", () => void plugin.unlink(note));
       return;
     }
-    if (status.kind === "ask") button("Review", "See both versions and choose", () => void plugin.review(note), true);
+    if (status.kind === "ask") button("Review", "See what was added and removed, and choose what to keep", () => void plugin.review(note), true);
+    const past = plugin.changesOf(note);
+    if (past.length) {
+      const seen = button("Notion changes", "See what Keep synced brought in from Notion", () => plugin.showChanges(note));
+      showCounts(seen, sum(past.map((change) => change.difference.added)), sum(past.map((change) => change.difference.removed)));
+    }
     button("Push", "Send this note to Notion", () => void plugin.push(note));
     button("Pull", "Bring the Notion page into this note", () => void plugin.pull(note));
 

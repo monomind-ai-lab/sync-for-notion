@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Decides which way a note should go, and never overwrites an edit the user has not been asked about.
 import { comparableNote, comparableNotion, isNotionFile, parseNote, parseNotion, stripSignedQueries, type Block, type ImageKey, type ImageRef, type ParsedBody } from "../convert/blocks";
+import { diffText, type TextDiff } from "../convert/diff";
 import { alignBlocks, diffBlocks, mergeIntoNote, planNotionUpdate, visibleBlocks } from "../convert/merge";
 import type { NotionBody, NotionError, NotionImageBlock, NotionPage, NotionPlace } from "../notion/client";
 
@@ -60,13 +61,22 @@ export interface NotionApi {
 
 export type SyncMode = "auto" | "push" | "pull";
 
-export interface Difference { inNote: string[]; inNotion: string[]; noteTitle: string; notionTitle: string; }
+/** When a kept-synced note waits for the user before taking Notion's changes. */
+export type AskPolicy = "removed" | "always" | "never";
+
+/** What would change in the note if it took Notion's version. */
+export interface Difference extends TextDiff {
+  /** Set when the titles differ. */
+  titles: { note: string; notion: string } | null;
+  /** Names the Notion version that was compared, so a later choice can't apply to something the user never saw. */
+  notionHash: string;
+}
 
 export type SyncResult =
-  /** `altered` lists note blocks that Notion saved differently from what was sent. */
-  | { kind: "unchanged" | "pushed" | "pulled" | "created"; altered?: string[] }
+  /** `altered` lists note blocks that Notion saved differently from what was sent. `difference` is what a pull changed. */
+  | { kind: "unchanged" | "pushed" | "pulled" | "created"; altered?: string[]; difference?: Difference }
   /** Continuing would overwrite something, so the user has to choose. */
-  | { kind: "ask"; reason: "both-changed" | "notion-newer" | "note-newer" | "emptied" | "first-link"; difference: Difference };
+  | { kind: "ask"; reason: "both-changed" | "notion-newer" | "note-newer" | "emptied" | "first-link" | "incoming"; difference: Difference };
 
 export class SyncError extends Error {}
 
@@ -100,6 +110,7 @@ export class SyncEngine<Note> {
     private readonly notes: NoteStore<Note>,
     private readonly notion: NotionApi,
     private readonly records: RecordStore,
+    private readonly askBefore: () => AskPolicy,
     private readonly now: () => number = Date.now
   ) {}
 
@@ -116,10 +127,23 @@ export class SyncEngine<Note> {
     return this.createPage(note, place);
   }
 
-  /** Throws `PageGoneError` if the note's page is gone. Changes nothing on either side. */
-  async checkPage(note: Note): Promise<void> {
+  /** Finds out what changed in Notion since the last sync, without changing the note or the page. */
+  async look(note: Note): Promise<Extract<SyncResult, { kind: "ask" }> | null> {
     const pageId = await this.notes.pageId(note);
-    if (pageId) await this.reachPage(pageId);
+    if (!pageId) return null;
+    const latest = await this.reachPage(pageId);
+    const record = this.records.get(pageId);
+    if (!record || (!this.isStale(record, latest) && latest.title === record.notionTitle)) return null;
+    const state = await this.inspect(note, false);
+    if (state === "unchanged") return null;
+    if (state.notionHash === record.notionHash && state.page.title === record.notionTitle) {
+      await this.records.save({ ...record, notionEditedAt: state.page.editedAt, checkedAt: this.now() });
+      return null;
+    }
+    const difference = describeDifference(state);
+    if (!difference.lines.length && !difference.titles) return null;
+    const noteChanged = state.noteHash !== record.noteHash || state.content.title !== record.noteTitle;
+    return { kind: "ask", reason: noteChanged ? "both-changed" : "incoming", difference };
   }
 
   private async isGone(pageId: string): Promise<boolean> {
@@ -153,10 +177,12 @@ export class SyncEngine<Note> {
     return { kind: "created", altered: alteredBlocks(local, body) };
   }
 
-  async sync(note: Note, mode: SyncMode, force = false): Promise<SyncResult> {
+  /** `seen` is the Notion version the user agreed to replace or accept. If Notion has moved on since, they are asked again. */
+  async sync(note: Note, mode: SyncMode, force = false, seen = ""): Promise<SyncResult> {
     const state = await this.inspect(note, mode === "auto");
     if (state === "unchanged") return { kind: "unchanged" };
     const { record, content, page } = state;
+    if (seen && seen !== state.notionHash) force = false;
 
     const sameBody = sameBlocks(state.local, state.remote);
     const noteChanged = !record || state.noteHash !== record.noteHash || content.title !== record.noteTitle;
@@ -196,13 +222,20 @@ export class SyncEngine<Note> {
       const [source, target] = direction === "push" ? [content.body, state.notionText] : [state.notionText, content.body];
       if (!source.trim() && target.trim()) {
         if (!force) return { kind: "ask", reason: "emptied", difference };
-        await this.notes.backup(direction === "push" ? page.title : content.title, direction === "push" ? "Notion" : "Obsidian", target);
+        if (direction === "push") await this.notes.backup(page.title, "Notion", target);
+      }
+      if (direction === "pull" && content.body.trim()) {
+        const changes = difference.lines.length > 0 || difference.titles !== null;
+        const policy = mode === "auto" ? this.askBefore() : "always";
+        const loses = difference.losesText || difference.titles !== null;
+        if (!force && changes && (policy === "always" || (policy === "removed" && loses))) return { kind: "ask", reason: "incoming", difference };
+        if (difference.losesText) await this.notes.backup(content.title, "Obsidian", content.body);
       }
     }
 
     if (direction === "push") return { kind: "pushed", altered: await this.push(state, noteChanged || force) };
     await this.pull(state, notionChanged || force);
-    return { kind: "pulled" };
+    return { kind: "pulled", difference };
   }
 
   private async inspect(note: Note, quick: boolean): Promise<State<Note> | "unchanged"> {
@@ -388,13 +421,11 @@ function alteredBlocks(sent: ParsedBody, received: string): string[] {
 }
 
 function describeDifference<Note>(state: State<Note>): Difference {
-  const diff = diffBlocks(visibleBlocks(state.local), visibleBlocks(state.remote));
-  return {
-    inNote: diff.onlyLeft.map((block) => block.raw),
-    inNotion: diff.onlyRight.map((block) => block.image && isNotionFile(block.image.target) ? `Image ${block.image.caption}`.trim() : block.converted),
-    noteTitle: state.content.title,
-    notionTitle: state.page.title
-  };
+  const { local, remote, content, page, record, notionHash } = state;
+  const next = mergeIntoNote(local, remote, (block) => block.image && isNotionFile(block.image.target) ? `Image ${block.image.caption}`.trim() : block.converted);
+  // File names can't hold every character a Notion title can, so titles that already differed are not news.
+  const sameTitle = content.title === page.title || (record !== null && content.title === record.noteTitle && page.title === record.notionTitle);
+  return { ...diffText(content.body, next), titles: sameTitle ? null : { note: content.title, notion: page.title }, notionHash };
 }
 
 async function hash(text: string): Promise<string> {
