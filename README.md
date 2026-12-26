@@ -15,7 +15,7 @@ A small bar at the top of each note has the controls:
 
 You can also right-click any note in the file explorer to push, pull or link it. To push several notes at once, select them first and right-click the selection.
 
-Only the parts that changed are edited, so the rest of your note keeps its exact formatting. If both sides changed since the last sync, the plugin shows you the differences and asks which version to keep. It saves a copy of the version you replace in the `backups` folder inside the plugin's own folder, and keeps the latest 50.
+Only the parts that changed are edited, so the rest of your note keeps its exact formatting. Notion often writes the same thing differently, such as `*` instead of `_` for italics. The plugin doesn't count that as a change, so the plus and minus lines show only what someone edited. If both sides changed since the last sync, the plugin shows you the differences and asks which version to keep. It saves a copy of the version you replace in the `backups` folder inside the plugin's own folder, and keeps the latest 50.
 
 If you delete the page in Notion, your note stays as it is. The bar tells you that the page is in Notion's trash or can't be found, and lets you create a new page or unlink the note. Deleting a note in Obsidian doesn't delete its Notion page either.
 

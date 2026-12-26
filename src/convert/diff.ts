@@ -1,7 +1,7 @@
 // Monomind Sync for Notion. Copyright (C) 2026 Monomind. Additional terms under GPL section 7(b) are in NOTICE.
 // SPDX-License-Identifier: GPL-3.0-only
 // Compares two versions of a text line by line, and marks the words that differ inside changed lines.
-import { alignBlocks } from "./merge";
+import { alignTexts, splitWords } from "./align";
 
 export interface DiffPart { text: string; changed: boolean; }
 export interface DiffLine {
@@ -23,7 +23,7 @@ const CONTEXT = 2;
 export function diffText(before: string, after: string): TextDiff {
   const left = textLines(before);
   const right = textLines(after);
-  const pairs = align(left, right);
+  const pairs = alignTexts(left, right);
   const all: DiffLine[] = [];
   let losesText = false;
   let i = 0;
@@ -59,13 +59,10 @@ const textLines = (text: string): string[] => text.split(/\r?\n/).filter((line) 
 
 const plain = (kind: DiffLine["kind"], text: string): DiffLine => ({ kind, parts: [{ text, changed: false }] });
 
-const align = (left: string[], right: string[]): number[] => alignBlocks(left.map((key) => ({ key })), right.map((key) => ({ key })));
-
 function diffWords(before: string, after: string): { before: DiffPart[]; after: DiffPart[]; alike: boolean } {
-  const split = (line: string): string[] => line.match(/[\p{L}\p{N}]+|\s+|[^\p{L}\p{N}\s]/gu) ?? [];
-  const left = split(before);
-  const right = split(after);
-  const pairs = align(left, right);
+  const left = splitWords(before);
+  const right = splitWords(after);
+  const pairs = alignTexts(left, right);
   const matched = new Set(pairs);
   const kept = left.filter((word, index) => pairs[index] >= 0 && word.trim() !== "").join("").length;
   return {

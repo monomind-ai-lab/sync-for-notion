@@ -356,7 +356,7 @@ export default class MonomindSyncPlugin extends Plugin {
           this.setStatus(note, { kind: "idle" });
           if (result.altered?.length) {
             const first = result.altered[0].split("\n")[0].slice(0, 80);
-            new Notice(`${note.basename}: pushed, but Notion saved ${result.altered.length === 1 ? "one part" : `${result.altered.length} parts`} differently, starting at "${first}". Check the page before pulling.`, 12_000);
+            new Notice(`${note.basename}: pushed, but Notion saved ${result.altered.length === 1 ? "one part" : `${result.altered.length} parts`} differently, starting at "${first}". Check how it looks there. Your note keeps its own version.`, 12_000);
           } else if (!automatic && !batch) new Notice({ unchanged: "Already in sync with Notion.", pushed: "Pushed to Notion.", pulled: "Pulled from Notion.", created: "Created the Notion page and linked it to this note." }[result.kind]);
           return true;
         }
