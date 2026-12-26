@@ -4,7 +4,7 @@
 
 Sync single Obsidian notes with Notion pages, when you want to. Push a note to Notion, pull it back, or keep the two in sync. Nothing happens to a note until you choose it, and there is no vault-wide sync.
 
-Made by **Monomind**. Free and open source.
+Made by **[monomind](https://monomind.one)**. Free and open source. [More plugins from us](https://obsidian.monomind.one).
 
 ## What it does
 
@@ -90,3 +90,8 @@ npm run build
 ```
 
 The build writes `main.js`. Copy it with `manifest.json` and `styles.css` to `.obsidian/plugins/monomind-sync-for-notion/` in a test vault.
+
+## More from monomind
+
+- [monomind](https://monomind.one) — our studio site.
+- [More plugins from us](https://obsidian.monomind.one).
