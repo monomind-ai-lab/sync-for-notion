@@ -4,7 +4,7 @@
   "private": true,
   "description": "Push, pull or keep individual notes in sync with Notion pages.",
   "type": "module",
-  "license": "GPL-3.0-only",
+  "license": "PolyForm-Shield-1.0.0",
   "author": "Monomind",
   "scripts": {
     "build": "tsc --noEmit && node esbuild.config.mjs",
